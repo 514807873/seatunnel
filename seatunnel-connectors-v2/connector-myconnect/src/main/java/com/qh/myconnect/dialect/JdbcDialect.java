@@ -1571,20 +1571,4 @@ public interface JdbcDialect extends Serializable {
         }
     }
 
-    /**
-     * 目标表中这次没有来的行只更新时间戳。
-     */
-    default int updateMissingAutoTimestamp(Connection connection, String table, String tmpTable, List<ColumnMapper> ucColumns, PreConfig preConfig) {
-        String match = ucColumns.stream()
-                .map(pk -> "a." + quoteIdentifier(pk.getSinkColumnName()) + "=b." + quoteIdentifier(pk.getSinkColumnName()))
-                .collect(Collectors.joining(" AND "));
-        String sql = "UPDATE " + qualifyDottedName(table) + " a SET "
-                + quoteIdentifier(preConfig.getAutoTimestampColumnName()) + "=" + preConfig.getAutoTimestampLiteral()
-                + " WHERE NOT EXISTS (SELECT 1 FROM " + qualifyDottedName(tmpTable) + " b WHERE " + match + ")";
-        try (PreparedStatement preparedStatement = connection.prepareStatement(sql)) {
-            return preparedStatement.executeUpdate();
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
-    }
 }

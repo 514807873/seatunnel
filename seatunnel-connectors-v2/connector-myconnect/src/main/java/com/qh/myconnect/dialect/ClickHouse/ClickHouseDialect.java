@@ -228,21 +228,6 @@ public class ClickHouseDialect implements JdbcDialect {
         return del;
     }
 
-    @Override
-    public int updateMissingAutoTimestamp(Connection connection, String table, String tmpTable, List<ColumnMapper> ucColumns, PreConfig preConfig) {
-        String pkList = ucColumns.stream()
-                .map(pk -> quoteIdentifier(pk.getSinkColumnName()))
-                .collect(Collectors.joining(", "));
-        String sql = "ALTER TABLE " + qualifyDottedName(table) + " UPDATE "
-                + quoteIdentifier(preConfig.getAutoTimestampColumnName()) + "=" + preConfig.getAutoTimestampLiteral()
-                + " WHERE (" + pkList + ") NOT IN (SELECT " + pkList + " FROM " + qualifyDottedName(tmpTable) + ")";
-        try (PreparedStatement preparedStatement = connection.prepareStatement(sql)) {
-            return preparedStatement.executeUpdate();
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
     public int deleteDataOnCluster(
             Connection connection,
             String table,

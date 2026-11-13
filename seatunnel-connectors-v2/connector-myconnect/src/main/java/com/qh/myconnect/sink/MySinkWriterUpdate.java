@@ -279,8 +279,9 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                         }
                         midCount.setDeleteCount(del + midCount.getDeleteCount());
                     }
-                    else if (!preConfig.isDontCompare() && preConfig.isAutoTimestampReady()) {
-                        if (preConfig.isRecordOperateReady()) {
+                    else if (!preConfig.isDontCompare()
+                            && preConfig.isAutoTimestampReady()
+                            && preConfig.isRecordOperateReady()) {
                             jdbcDialect.deleteReInsertData(conn, table, tmpTable, ucColumns, jdbcSinkConfig);
                             long del = 0;
                             if (StringUtils.isNoneBlank(this.jdbcSinkConfig.getDbSchema())) {
@@ -311,17 +312,6 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                             }
                             midCount.setDeleteCount(del + midCount.getDeleteCount());
                         }
-                        else {
-                            String targetName = StringUtils.isNoneBlank(this.jdbcSinkConfig.getDbSchema())
-                                    ? this.jdbcSinkConfig.getDbSchema() + "." + table : table;
-                            String tempName = StringUtils.isNoneBlank(this.jdbcSinkConfig.getDbSchema())
-                                    ? this.jdbcSinkConfig.getDbSchema() + "." + tmpTable : tmpTable;
-                            this.jdbcDialect.updateMissingAutoTimestamp(conn, targetName, tempName, ucColumns, this.preConfig);
-                            if (!(jdbcDialect instanceof ClickHouseDialect)) {
-                                conn.commit();
-                            }
-                        }
-                    }
                     if (!(jdbcDialect instanceof ClickHouseDialect)) {
                         conn.commit();
                     }

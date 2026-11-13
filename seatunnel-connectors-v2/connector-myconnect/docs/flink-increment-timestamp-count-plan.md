@@ -68,7 +68,7 @@
 
 - 覆盖插入：临时表里的全部主键。这些行都会先删再插。
 - 对比模式：有变化的行、新插入的行。没变化的行不盖。
-- 对比模式且 `openDelete=false`：上面两类，再加上目标表里这次没来的行。两个开关都开时，没来的行仍走现有 `deleteDataLogic`（写 `D` 并盖时间戳）。只开时间戳时，这些行只更新时间戳。
+- 对比模式且 `openDelete=false`：有变化的行、新插入的行。只开时间戳时，这次没来的行不盖。两个开关都开时，没来的行仍走现有 `deleteDataLogic`（写 `D` 并盖时间戳）。
 - 覆盖插入且 `openDelete=false`：没来的行不盖。覆盖插入没有删除事件。
 
 时间在收尾开始时取一次，插入、更新、逻辑删除共用。增量不走原来的 `currentTimeString`（拉链和全量仍用它）。所有库先查列类型再拼字面量：字符列用带引号的 `yyyy-MM-dd HH:mm:ss`；Oracle、达梦用 `to_date`；MySQL 用 `str_to_date`；PostgreSQL、HexaDB 用 `to_timestamp`；SQL Server 用 `CONVERT`；ClickHouse 日期用 `toDate`，其它日期类型用 `toDateTime`；Trino 用 `TIMESTAMP '...'`。逻辑删除 SQL 也换成这个字面量，避免 Oracle 日期列 `ORA-01861`。
@@ -83,10 +83,10 @@
 | --- | --- |
 | `sink/MySinkWriterUpdate.java` | 覆盖插入计数前移；合并前探测时间戳列；按第 2 节决定盖哪些行 |
 | `dialect/JdbcDialect.java` | 拆开 `insertData`、`updateTableSql` 中「三个条件同时成立才拼时间戳」的判断。新增探测、字面量和只更新时间戳的 SQL。`getDataSql`、`insertDataCount` 的删除过滤条件不动 |
-| `dialect/ClickHouse/ClickHouseDialect.java` | `updateTableSql` 同步拆开。没来的行用 `ALTER TABLE ... UPDATE`。逻辑删除的时间表达式改成探测后的字面量 |
+| `dialect/ClickHouse/ClickHouseDialect.java` | `updateTableSql` 同步拆开。逻辑删除的时间表达式改成探测后的字面量 |
 | `dialect/oracle`、`dameng`、`pgsql`、`hexadb` 的 `deleteDataLogic` | 只替换时间表达式，删除条件不变 |
 
-对比模式且只开时间戳时，没来的行走 `updateMissingAutoTimestamp`，不计入删除数。覆盖插入不调用逻辑删除。
+只开时间戳时，这次没来的行不更新时间戳。覆盖插入不调用逻辑删除。
 
 `insertData`、`updateTableSql` 现在的判断是：
 
