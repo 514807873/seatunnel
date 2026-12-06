@@ -42,54 +42,59 @@ public class BufferReducedBatchStatementExecutor
     @NonNull private final Function<SeaTunnelRow, SeaTunnelRow> keyExtractor;
     @NonNull private final Function<SeaTunnelRow, SeaTunnelRow> valueTransform;
 
-    @NonNull private final LinkedHashMap<SeaTunnelRow, Pair<Boolean, SeaTunnelRow>> buffer =
+    @NonNull private final LinkedHashMap<SeaTunnelRow, Pair<RowKind, SeaTunnelRow>> buffer =
             new LinkedHashMap<>();
+
+    private JdbcBatchStatementExecutor<SeaTunnelRow> insertExecutor;
+
+    /**
+     * Oracle 无 LOB 时，INSERT 走独立的批写，UPDATE_AFTER 仍走 upsert。
+     */
+    public void setInsertExecutor(JdbcBatchStatementExecutor<SeaTunnelRow> insertExecutor) {
+        this.insertExecutor = insertExecutor;
+    }
 
     @Override
     public void prepareStatements(Connection connection) throws SQLException {
         upsertExecutor.prepareStatements(connection);
         deleteExecutor.prepareStatements(connection);
+        if (insertExecutor != null) {
+            insertExecutor.prepareStatements(connection);
+        }
     }
 
     @Override
     public void addToBatch(SeaTunnelRow record) throws SQLException {
         if (RowKind.UPDATE_BEFORE.equals(record.getRowKind())) {
-            // do nothing
             return;
         }
 
         SeaTunnelRow key = keyExtractor.apply(record);
-        boolean changeFlag = changeFlag(record.getRowKind());
         SeaTunnelRow value = valueTransform.apply(record);
-        buffer.put(key, Pair.of(changeFlag, value));
+        buffer.put(key, Pair.of(record.getRowKind(), value));
     }
 
     @Override
     public void executeBatch() throws SQLException {
-        Boolean preChangeFlag = null;
-        Set<Map.Entry<SeaTunnelRow, Pair<Boolean, SeaTunnelRow>>> entrySet = buffer.entrySet();
-        for (Map.Entry<SeaTunnelRow, Pair<Boolean, SeaTunnelRow>> entry : entrySet) {
-            Boolean currentChangeFlag = entry.getValue().getKey();
-            if (currentChangeFlag) {
-                if (preChangeFlag != null && !preChangeFlag) {
-                    deleteExecutor.executeBatch();
-                }
+        Integer previousKind = null;
+        Set<Map.Entry<SeaTunnelRow, Pair<RowKind, SeaTunnelRow>>> entrySet = buffer.entrySet();
+        for (Map.Entry<SeaTunnelRow, Pair<RowKind, SeaTunnelRow>> entry : entrySet) {
+            int currentKind = statementKind(entry.getValue().getKey());
+            if (previousKind != null && previousKind != currentKind) {
+                flushKind(previousKind);
+            }
+            if (currentKind == INSERT_KIND) {
+                insertExecutor.addToBatch(entry.getValue().getValue());
+            } else if (currentKind == UPSERT_KIND) {
                 upsertExecutor.addToBatch(entry.getValue().getValue());
             } else {
-                if (preChangeFlag != null && preChangeFlag) {
-                    upsertExecutor.executeBatch();
-                }
                 deleteExecutor.addToBatch(entry.getKey());
             }
-            preChangeFlag = currentChangeFlag;
+            previousKind = currentKind;
         }
 
-        if (preChangeFlag != null) {
-            if (preChangeFlag) {
-                upsertExecutor.executeBatch();
-            } else {
-                deleteExecutor.executeBatch();
-            }
+        if (previousKind != null) {
+            flushKind(previousKind);
         }
         buffer.clear();
     }
@@ -101,20 +106,36 @@ public class BufferReducedBatchStatementExecutor
         }
         upsertExecutor.closeStatements();
         deleteExecutor.closeStatements();
+        if (insertExecutor != null) {
+            insertExecutor.closeStatements();
+        }
     }
 
-    private boolean changeFlag(RowKind rowKind) {
-        switch (rowKind) {
-            case INSERT:
-            case UPDATE_AFTER:
-                return true;
-            case DELETE:
-            case UPDATE_BEFORE:
-                return false;
-            default:
-                throw new JdbcConnectorException(
-                        CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
-                        "Unsupported rowKind: " + rowKind);
+    private static final int DELETE_KIND = 0;
+    private static final int UPSERT_KIND = 1;
+    private static final int INSERT_KIND = 2;
+
+    private int statementKind(RowKind rowKind) {
+        if (RowKind.DELETE.equals(rowKind) || RowKind.UPDATE_BEFORE.equals(rowKind)) {
+            return DELETE_KIND;
+        }
+        if (RowKind.INSERT.equals(rowKind) && insertExecutor != null) {
+            return INSERT_KIND;
+        }
+        if (RowKind.INSERT.equals(rowKind) || RowKind.UPDATE_AFTER.equals(rowKind)) {
+            return UPSERT_KIND;
+        }
+        throw new JdbcConnectorException(
+                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION, "Unsupported rowKind: " + rowKind);
+    }
+
+    private void flushKind(int kind) throws SQLException {
+        if (kind == INSERT_KIND) {
+            insertExecutor.executeBatch();
+        } else if (kind == UPSERT_KIND) {
+            upsertExecutor.executeBatch();
+        } else {
+            deleteExecutor.executeBatch();
         }
     }
 }

@@ -132,10 +132,10 @@ public class JdbcSink
                 String keyName = tableSchema.getPrimaryKey().getColumnNames().get(0);
                 int index = tableSchema.toPhysicalRowDataType().indexOf(keyName);
                 if (index > -1) {
-                    return new JdbcSinkWriter(dialect, jdbcSinkConfig, tableSchema, index, flinkJobId.orElse(null));
+                    return new JdbcSinkWriter(dialect, jdbcSinkConfig, tableSchema, index, flinkJobId.orElse(null), context.getIndexOfSubtask());
                 }
             }
-            sinkWriter = new JdbcSinkWriter(dialect, jdbcSinkConfig, tableSchema, null, flinkJobId.orElse(null));
+            sinkWriter = new JdbcSinkWriter(dialect, jdbcSinkConfig, tableSchema, null, flinkJobId.orElse(null), context.getIndexOfSubtask());
         }
         return sinkWriter;
     }

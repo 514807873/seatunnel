@@ -94,6 +94,7 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
     private Long updateCount = 0L;
 
     private final String flinkJobId;
+    private final int subTaskIndex;
 
     private CodeConverter converter = new CodeConverter();
 
@@ -103,7 +104,7 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
 
     private StreamRecord streamRecord = new StreamRecord(System.getenv("seaTunnelJobId"));
 
-    public JdbcSinkWriter(JdbcDialect dialect, JdbcSinkConfig jdbcSinkConfig, TableSchema tableSchema, Integer primaryKeyIndex, String flinkJobId) {
+    public JdbcSinkWriter(JdbcDialect dialect, JdbcSinkConfig jdbcSinkConfig, TableSchema tableSchema, Integer primaryKeyIndex, String flinkJobId, int subTaskIndex) {
         this.jdbcSinkConfig = jdbcSinkConfig;
         this.dialect = dialect;
         this.tableSchema = tableSchema;
@@ -111,6 +112,7 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
         this.connectionProvider = dialect.getJdbcConnectionProvider(jdbcSinkConfig.getJdbcConnectionConfig());
         this.outputFormat = new JdbcOutputFormatBuilder(dialect, connectionProvider, jdbcSinkConfig, tableSchema).build();
         this.flinkJobId = flinkJobId;
+        this.subTaskIndex = subTaskIndex;
         List<String> allDms = new ArrayList<>();
         Map<String, String> dmMap = new HashMap<>();
         Map<String, String> codeMapper = jdbcSinkConfig.getCodeMapper();
@@ -286,6 +288,7 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
                 param.put("dbSchema", this.jdbcSinkConfig.getDbSchema());
             }
             param.put("tableName", this.jdbcSinkConfig.getTable());
+            param.put("subTaskIndex", this.subTaskIndex);
             param.put("insertCount", insertCount);
             param.put("modifyCount", updateCount);
             param.put("deleteCount", deleteCount);

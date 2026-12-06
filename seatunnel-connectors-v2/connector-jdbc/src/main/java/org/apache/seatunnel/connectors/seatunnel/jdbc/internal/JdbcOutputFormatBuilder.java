@@ -25,6 +25,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferReducedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.CopyManagerBatchStatementExecutor;
@@ -152,8 +153,25 @@ public class JdbcOutputFormatBuilder {
                         enableUpsert,
                         isPrimaryKeyUpdated,
                         supportUpsertByInsertOnly);
-        return new BufferReducedBatchStatementExecutor(
-                upsertExecutor, deleteExecutor, keyExtractor, Function.identity());
+        BufferReducedBatchStatementExecutor reducedExecutor =
+                new BufferReducedBatchStatementExecutor(
+                        upsertExecutor, deleteExecutor, keyExtractor, Function.identity());
+        if (enableUpsert
+                && dialect instanceof OracleDialect
+                && pkNames != null
+                && pkNames.length > 0
+                && !containsOracleLob(dialect, tableSchema)) {
+            String insertSql =
+                    ((OracleDialect) dialect)
+                            .getInsertIgnoreDupKeyStatement(
+                                    database, table, tableSchema.getFieldNames(), pkNames);
+            reducedExecutor.setInsertExecutor(
+                    createSimpleExecutor(insertSql, tableSchema, dialect.getRowConverter()));
+            log.info(
+                    "Table {} Oracle snapshot INSERT uses IGNORE_ROW_ON_DUPKEY_INDEX, UPDATE stays MERGE",
+                    table);
+        }
+        return reducedExecutor;
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createUpsertExecutor(
@@ -171,6 +189,20 @@ public class JdbcOutputFormatBuilder {
             return createInsertOnlyExecutor(dialect, database, table, tableSchema);
         }
         if (enableUpsert) {
+            if (containsOracleLob(dialect, tableSchema)) {
+                log.info(
+                        "Table {} contains BLOB or CLOB, skip Oracle MERGE INTO",
+                        table);
+                return createInsertOrUpdateByQueryExecutor(
+                        dialect,
+                        database,
+                        table,
+                        tableSchema,
+                        pkNames,
+                        pkTableSchema,
+                        keyExtractor,
+                        isPrimaryKeyUpdated);
+            }
             Optional<String> upsertSQL =
                     dialect.getUpsertStatement(
                             database, table, tableSchema.getFieldNames(), pkNames);
@@ -190,6 +222,32 @@ public class JdbcOutputFormatBuilder {
         }
         return createInsertOrUpdateExecutor(
                 dialect, database, table, tableSchema, pkNames, isPrimaryKeyUpdated);
+    }
+
+    /**
+     * Oracle MERGE 的 USING (SELECT ... FROM DUAL) 绑不了 BLOB/CLOB。
+     */
+    private static boolean containsOracleLob(JdbcDialect dialect, TableSchema tableSchema) {
+        if (!(dialect instanceof OracleDialect) || tableSchema.getColumns() == null) {
+            return false;
+        }
+        return tableSchema.getColumns().stream().anyMatch(JdbcOutputFormatBuilder::isLobColumn);
+    }
+
+    private static boolean isLobColumn(Column column) {
+        if (column == null || column.getSourceType() == null) {
+            return false;
+        }
+        String typeName = column.getSourceType().trim().toUpperCase();
+        int parenIndex = typeName.indexOf('(');
+        if (parenIndex >= 0) {
+            typeName = typeName.substring(0, parenIndex).trim();
+        }
+        return "BLOB".equals(typeName)
+                || "CLOB".equals(typeName)
+                || "NCLOB".equals(typeName)
+                || typeName.endsWith("BLOB")
+                || typeName.endsWith("CLOB");
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createCopyInBufferStatementExecutor(

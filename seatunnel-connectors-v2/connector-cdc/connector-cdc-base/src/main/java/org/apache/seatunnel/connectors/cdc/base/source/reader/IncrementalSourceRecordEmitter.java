@@ -46,6 +46,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isHighWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isLowWatermarkEvent;
@@ -84,7 +86,33 @@ public class IncrementalSourceRecordEmitter<T>
             new MessageDelayedEventLimiter(Duration.ofSeconds(1), 0.5d);
     private final RateLimiter rateLimiter = RateLimiter.create(2.0);
     private Optional<String> flinkJobId = Optional.empty();
-    private final String st_offset_url = System.getenv("ST_SERVICE_URL") + "/SeaTunnelJob/recordOffset";
+    private static final BlockingQueue<JSONObject> OFFSET_QUEUE = new LinkedBlockingQueue<>(1024);
+
+    static {
+        Thread reporter =
+                new Thread(
+                        () -> {
+                            while (!Thread.currentThread().isInterrupted()) {
+                                try {
+                                    JSONObject param = OFFSET_QUEUE.take();
+                                    String serviceUrl = System.getenv("ST_SERVICE_URL");
+                                    if (serviceUrl == null || serviceUrl.isEmpty()) {
+                                        continue;
+                                    }
+                                    sendPostRequest(
+                                            serviceUrl + "/SeaTunnelJob/recordOffset",
+                                            param.toString());
+                                } catch (InterruptedException interrupted) {
+                                    Thread.currentThread().interrupt();
+                                } catch (Exception reportError) {
+                                    log.warn("上报 CDC 位点失败", reportError);
+                                }
+                            }
+                        },
+                        "cdc-offset-reporter");
+        reporter.setDaemon(true);
+        reporter.start();
+    }
 
     public IncrementalSourceRecordEmitter(
             DebeziumDeserializationSchema<T> debeziumDeserializationSchema,
@@ -147,40 +175,48 @@ public class IncrementalSourceRecordEmitter<T>
                 eventListener.onEvent(new MessageDelayedEvent(emitDelay, element.toString()));
             }
         }
-        new Thread(() -> {
-            if (rateLimiter.tryAcquire()) {
-                Map<String, ?> sourceOffset = element.sourceOffset();
-                if (sourceOffset != null && flinkJobId.isPresent()) {
-                    String fileName = null;
-                    String position = null;
-                    if (sourceOffset.get("file") != null
-                        && !"".equals(sourceOffset.get("file").toString())) {
-                        // MySQL-CDC: binlog file + position
-                        fileName = sourceOffset.get("file").toString();
-                        position =
-                                sourceOffset.get("pos") == null
-                                        ? null
-                                        : sourceOffset.get("pos").toString();
-                    }
-                    else if (sourceOffset.get("commit_lsn") != null
-                             && !"".equals(sourceOffset.get("commit_lsn").toString())) {
-                        // SqlServer-CDC: commit LSN, no binlog position
-                        fileName = sourceOffset.get("commit_lsn").toString();
-                    }
-                    if (fileName != null) {
-                        JSONObject param = new JSONObject();
-                        param.put("flinkJobId", flinkJobId.get());
-                        param.put("fileName", fileName);
-                        param.put("position", position);
-                        try {
-                            sendPostRequest(st_offset_url, param.toString());
-                        } catch (Exception e) {
-                            throw new RuntimeException(e);
-                        }
-                    }
-                }
-            }
-        }).start();
+        enqueueOffset(element);
+    }
+
+    private void enqueueOffset(SourceRecord element) {
+        JSONObject param = buildOffsetParam(element);
+        if (param == null || !rateLimiter.tryAcquire()) {
+            return;
+        }
+        if (!OFFSET_QUEUE.offer(param)) {
+            OFFSET_QUEUE.poll();
+            OFFSET_QUEUE.offer(param);
+        }
+    }
+
+    private JSONObject buildOffsetParam(SourceRecord element) {
+        Map<String, ?> sourceOffset = element.sourceOffset();
+        if (sourceOffset == null || flinkJobId.isEmpty()) {
+            return null;
+        }
+        String fileName = null;
+        String position = null;
+        if (sourceOffset.get("file") != null && !"".equals(sourceOffset.get("file").toString())) {
+            fileName = sourceOffset.get("file").toString();
+            position = sourceOffset.get("pos") == null ? null : sourceOffset.get("pos").toString();
+        } else if (sourceOffset.get("commit_lsn") != null
+                && !"".equals(sourceOffset.get("commit_lsn").toString())) {
+            fileName = sourceOffset.get("commit_lsn").toString();
+        } else if (sourceOffset.get("scn") != null && !"".equals(sourceOffset.get("scn").toString())) {
+            fileName = sourceOffset.get("scn").toString();
+            position =
+                    sourceOffset.get("commit_scn") == null
+                            ? null
+                            : sourceOffset.get("commit_scn").toString();
+        }
+        if (fileName == null) {
+            return null;
+        }
+        JSONObject param = new JSONObject();
+        param.put("flinkJobId", flinkJobId.get());
+        param.put("fileName", fileName);
+        param.put("position", position);
+        return param;
     }
 
     protected void processElement(

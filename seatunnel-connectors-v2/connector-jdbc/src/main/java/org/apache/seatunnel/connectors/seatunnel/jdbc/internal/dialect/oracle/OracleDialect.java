@@ -93,6 +93,27 @@ public class OracleDialect implements JdbcDialect {
         return quoteIdentifier(tableName);
     }
 
+    /**
+     * 快照 INSERT 遇到已存在主键时跳过，避免 checkpoint 重放把作业打死。
+     */
+    public String getInsertIgnoreDupKeyStatement(
+            String database, String tableName, String[] fieldNames, String[] uniqueKeyFields) {
+        String insertSql = getInsertIntoStatement(database, tableName, fieldNames);
+        String bareTable = tableName;
+        int dot = bareTable.lastIndexOf('.');
+        if (dot >= 0 && dot < bareTable.length() - 1) {
+            bareTable = bareTable.substring(dot + 1);
+        }
+        bareTable = bareTable.replace("\"", "");
+        String keyList =
+                Arrays.stream(uniqueKeyFields)
+                        .map(key -> key == null ? "" : key.replace("\"", ""))
+                        .collect(Collectors.joining(", "));
+        return insertSql.replaceFirst(
+                "INSERT",
+                "INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(" + bareTable + "(" + keyList + ")) */");
+    }
+
     @Override
     public Optional<String> getUpsertStatement(
             String database, String tableName, String[] fieldNames, String[] uniqueKeyFields) {
@@ -149,8 +170,7 @@ public class OracleDialect implements JdbcDialect {
                         insertFields,
                         insertValues);
 
-//        return Optional.of(upsertSQL);
-        return Optional.empty();
+        return Optional.of(upsertSQL);
 
     }
 

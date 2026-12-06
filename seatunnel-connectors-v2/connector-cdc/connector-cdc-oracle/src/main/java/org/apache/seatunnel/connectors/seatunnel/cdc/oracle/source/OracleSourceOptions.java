@@ -33,11 +33,15 @@ public class OracleSourceOptions {
                     Options.key(SourceOptions.STARTUP_MODE_KEY)
                             .singleChoice(
                                     StartupMode.class,
-                                    Arrays.asList(StartupMode.INITIAL, StartupMode.LATEST))
+                                    Arrays.asList(
+                                            StartupMode.INITIAL,
+                                            StartupMode.LATEST,
+                                            StartupMode.SPECIFIC))
                             .defaultValue(StartupMode.INITIAL)
                             .withDescription(
-                                    "Optional startup mode for CDC source, valid enumerations are "
-                                            + "\"initial\", \"earliest\", \"latest\", \"timestamp\"\n or \"specific\"");
+                                    "Optional startup mode for Oracle CDC source, valid enumerations are "
+                                            + "\"initial\", \"latest\" or \"specific\". "
+                                            + "specific reads startup.specific-offset.pos as SCN.");
 
     public static final SingleChoiceOption<StopMode> STOP_MODE =
             (SingleChoiceOption)
