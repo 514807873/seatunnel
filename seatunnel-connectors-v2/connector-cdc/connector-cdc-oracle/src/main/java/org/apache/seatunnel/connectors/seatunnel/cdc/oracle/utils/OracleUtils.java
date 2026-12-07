@@ -82,25 +82,37 @@ public class OracleUtils {
 
     public static long queryApproximateRowCnt(JdbcConnection jdbc, TableId tableId)
             throws SQLException {
-        final String analyzeTable =
-                String.format(
-                        "analyze table %s compute statistics for table",
-                        quoteSchemaAndTable(tableId));
-        final String rowCountQuery =
-                String.format(
-                        "select NUM_ROWS from all_tables where TABLE_NAME = '%s'", tableId.table());
-        return jdbc.execute(analyzeTable)
-                .queryAndMap(
-                        rowCountQuery,
-                        rs -> {
-                            if (!rs.next()) {
-                                throw new SQLException(
-                                        String.format(
-                                                "No result returned after running query [%s]",
-                                                rowCountQuery));
-                            }
-                            return rs.getLong(1);
-                        });
+        // 读已有统计信息。ANALYZE COMPUTE STATISTICS 会全表扫描，堵在分片线程上导致 checkpoint 超时。
+        final String rowCountQuery = buildApproximateRowCountQuery(tableId);
+        return jdbc.queryAndMap(
+                rowCountQuery,
+                rs -> {
+                    if (!rs.next()) {
+                        log.warn(
+                                "No statistics found for table {} by query [{}], fallback to uneven split",
+                                tableId,
+                                rowCountQuery);
+                        return 0L;
+                    }
+                    long numRows = rs.getLong(1);
+                    if (rs.wasNull()) {
+                        log.warn(
+                                "NUM_ROWS is null for table {} , fallback to uneven split",
+                                tableId);
+                        return 0L;
+                    }
+                    return numRows;
+                });
+    }
+
+    private static String buildApproximateRowCountQuery(TableId tableId) {
+        if (tableId.schema() != null && !tableId.schema().isEmpty()) {
+            return String.format(
+                    "SELECT NUM_ROWS FROM ALL_TABLES WHERE OWNER = '%s' AND TABLE_NAME = '%s'",
+                    tableId.schema(), tableId.table());
+        }
+        return String.format(
+                "SELECT NUM_ROWS FROM ALL_TABLES WHERE TABLE_NAME = '%s'", tableId.table());
     }
 
     public static Object queryMin(

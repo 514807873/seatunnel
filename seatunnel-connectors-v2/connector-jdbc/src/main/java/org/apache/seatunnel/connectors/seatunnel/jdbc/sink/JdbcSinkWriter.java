@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.CdcInsertOrigin;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
@@ -103,6 +104,20 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
     private final DSLContext dslContext = DSL.using(panguConnection, SQLDialect.MYSQL);
 
     private StreamRecord streamRecord = new StreamRecord(System.getenv("seaTunnelJobId"));
+
+    private final Object countLock = new Object();
+
+    private final Object recordFlushLock = new Object();
+
+    private ScheduledExecutorService reportExecutor;
+
+    private volatile boolean writerClosed;
+
+    private long flushedInsertCount;
+
+    private long flushedUpdateCount;
+
+    private long flushedDeleteCount;
 
     public JdbcSinkWriter(JdbcDialect dialect, JdbcSinkConfig jdbcSinkConfig, TableSchema tableSchema, Integer primaryKeyIndex, String flinkJobId, int subTaskIndex) {
         this.jdbcSinkConfig = jdbcSinkConfig;
@@ -203,35 +218,16 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
-        LocalDateTime now = LocalDateTime.now();
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd");
-        String rq = now.format(formatter);
-        if (element.getRowKind().equals(RowKind.INSERT)) {
-            this.insertCount++;
-            dslContext.update(table("pangu.seatunnel_stream_record"))
-                    .set(field("writeCount", Integer.class), field("writeCount", Integer.class).add(1))
-                    .set(field("insertCount", Integer.class), field("insertCount", Integer.class).add(1))
-                    .where(field("jobId").eq(streamRecord.getSeatunnelId()))
-                    .and(field("rq").eq(rq))
-                    .execute();
-        }
-        else if (element.getRowKind().equals(RowKind.DELETE)) {
-            this.deleteCount++;
-            dslContext.update(table("pangu.seatunnel_stream_record"))
-                    .set(field("writeCount", Integer.class), field("writeCount", Integer.class).add(1))
-                    .set(field("deleteCount", Integer.class), field("deleteCount", Integer.class).add(1))
-                    .where(field("jobId").eq(streamRecord.getSeatunnelId()))
-                    .and(field("rq").eq(rq))
-                    .execute();
-        }
-        else {
-            this.updateCount++;
-            dslContext.update(table("pangu.seatunnel_stream_record"))
-                    .set(field("writeCount", Integer.class), field("writeCount", Integer.class).add(1))
-                    .set(field("updateCount", Integer.class), field("updateCount", Integer.class).add(1))
-                    .where(field("jobId").eq(streamRecord.getSeatunnelId()))
-                    .and(field("rq").eq(rq))
-                    .execute();
+        synchronized (countLock) {
+            if (element.getRowKind().equals(RowKind.INSERT)) {
+                this.insertCount++;
+            }
+            else if (element.getRowKind().equals(RowKind.DELETE)) {
+                this.deleteCount++;
+            }
+            else {
+                this.updateCount++;
+            }
         }
         List<String> columns = tableSchema.getColumns().stream().map(Column::getName).collect(Collectors.toList());
         Object[] newFields = new Object[columns.size()];
@@ -275,12 +271,53 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
         }
         tryOpen();
         outputFormat.writeRecord(newRow);
+        flushLogChange(element.getRowKind());
+    }
 
+    /**
+     * 日志里的插入、更新、删除写完立刻提交。快照插入不是 LOG，仍按批大小或检查点刷盘。
+     */
+    private void flushLogChange(RowKind rowKind) throws IOException {
+        if (!CdcInsertOrigin.isLog()) {
+            if (!RowKind.INSERT.equals(rowKind)) {
+                log.warn(
+                        "jdbc change has no log mark, kind={}, table={}, wait for batch or checkpoint",
+                        rowKind,
+                        jdbcSinkConfig.getTable());
+            }
+            return;
+        }
+        long startMs = System.currentTimeMillis();
+        outputFormat.flush();
+        try {
+            if (!connectionProvider.getConnection().getAutoCommit()) {
+                connectionProvider.getConnection().commit();
+            }
+        } catch (SQLException e) {
+            throw new JdbcConnectorException(
+                    JdbcConnectorErrorCode.TRANSACTION_OPERATION_FAILED,
+                    "commit failed," + e.getMessage(),
+                    e);
+        }
+        log.info(
+                "jdbc log change flushed kind={} table={} costMs={}",
+                rowKind,
+                jdbcSinkConfig.getTable(),
+                System.currentTimeMillis() - startMs);
     }
 
     private void startLog() {
-        ScheduledExecutorService service = new ScheduledThreadPoolExecutor(1);
-        service.scheduleAtFixedRate(() -> {
+        reportExecutor = new ScheduledThreadPoolExecutor(1);
+        reportExecutor.scheduleAtFixedRate(() -> {
+            flushStreamRecord();
+            long insertSnapshot;
+            long updateSnapshot;
+            long deleteSnapshot;
+            synchronized (countLock) {
+                insertSnapshot = insertCount;
+                updateSnapshot = updateCount;
+                deleteSnapshot = deleteCount;
+            }
             JSONObject param = new JSONObject();
             param.put("flinkJobId", this.flinkJobId);
             param.put("dataSourceId", jdbcSinkConfig.getDbDatasourceId());
@@ -289,9 +326,9 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
             }
             param.put("tableName", this.jdbcSinkConfig.getTable());
             param.put("subTaskIndex", this.subTaskIndex);
-            param.put("insertCount", insertCount);
-            param.put("modifyCount", updateCount);
-            param.put("deleteCount", deleteCount);
+            param.put("insertCount", insertSnapshot);
+            param.put("modifyCount", updateSnapshot);
+            param.put("deleteCount", deleteSnapshot);
             String st_log_url = System.getenv("ST_SERVICE_URL") + "/SeaTunnelJob/gatherJobLog";
             try {
                 this.sendPostRequest(st_log_url, param.toString());
@@ -299,6 +336,73 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
                 throw new RuntimeException(e);
             }
         }, 1, 2, TimeUnit.SECONDS);
+    }
+
+    /**
+     * 把这段时间的插入、更新、删除增量累加到当天的 seatunnel_stream_record。不在写入路径上执行。
+     */
+    private void flushStreamRecord() {
+        synchronized (recordFlushLock) {
+            if (writerClosed) {
+                return;
+            }
+            flushStreamRecordBody();
+        }
+    }
+
+    private void flushStreamRecordBody() {
+        long insertNow;
+        long updateNow;
+        long deleteNow;
+        synchronized (countLock) {
+            insertNow = insertCount;
+            updateNow = updateCount;
+            deleteNow = deleteCount;
+        }
+        long insertDelta = insertNow - flushedInsertCount;
+        long updateDelta = updateNow - flushedUpdateCount;
+        long deleteDelta = deleteNow - flushedDeleteCount;
+        if (insertDelta == 0 && updateDelta == 0 && deleteDelta == 0) {
+            return;
+        }
+        long writeDelta = insertDelta + updateDelta + deleteDelta;
+        String rq = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+        try {
+            int affected = dslContext.update(table("pangu.seatunnel_stream_record"))
+                    .set(field("writeCount", Integer.class), field("writeCount", Integer.class).add(writeDelta))
+                    .set(field("insertCount", Integer.class), field("insertCount", Integer.class).add(insertDelta))
+                    .set(field("updateCount", Integer.class), field("updateCount", Integer.class).add(updateDelta))
+                    .set(field("deleteCount", Integer.class), field("deleteCount", Integer.class).add(deleteDelta))
+                    .where(field("jobId").eq(streamRecord.getSeatunnelId()))
+                    .and(field("rq").eq(rq))
+                    .execute();
+            if (affected == 0) {
+                dslContext.insertInto(table("pangu.seatunnel_stream_record"))
+                        .columns(
+                                field("jobId"),
+                                field("rq"),
+                                field("writeCount"),
+                                field("insertCount"),
+                                field("updateCount"),
+                                field("deleteCount"))
+                        .values(streamRecord.getSeatunnelId(), rq, writeDelta, insertDelta, updateDelta, deleteDelta)
+                        .onDuplicateKeyUpdate()
+                        .set(field("writeCount", Integer.class), field("writeCount", Integer.class).add(writeDelta))
+                        .set(field("insertCount", Integer.class), field("insertCount", Integer.class).add(insertDelta))
+                        .set(field("updateCount", Integer.class), field("updateCount", Integer.class).add(updateDelta))
+                        .set(field("deleteCount", Integer.class), field("deleteCount", Integer.class).add(deleteDelta))
+                        .execute();
+            }
+            flushedInsertCount = insertNow;
+            flushedUpdateCount = updateNow;
+            flushedDeleteCount = deleteNow;
+        } catch (Exception e) {
+            log.warn(
+                    "flush seatunnel_stream_record failed, jobId={}, rq={}",
+                    streamRecord.getSeatunnelId(),
+                    rq,
+                    e);
+        }
     }
 
     @Override
@@ -322,6 +426,13 @@ public class JdbcSinkWriter implements SinkWriter<SeaTunnelRow, XidInfo, JdbcSin
 
     @Override
     public void close() throws IOException {
+        synchronized (recordFlushLock) {
+            if (reportExecutor != null) {
+                reportExecutor.shutdownNow();
+            }
+            flushStreamRecordBody();
+            writerClosed = true;
+        }
         tryOpen();
         outputFormat.flush();
         try {

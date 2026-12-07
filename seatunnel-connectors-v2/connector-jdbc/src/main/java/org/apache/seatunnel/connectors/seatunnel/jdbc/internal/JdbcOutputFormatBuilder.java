@@ -162,13 +162,11 @@ public class JdbcOutputFormatBuilder {
                 && pkNames.length > 0
                 && !containsOracleLob(dialect, tableSchema)) {
             String insertSql =
-                    ((OracleDialect) dialect)
-                            .getInsertIgnoreDupKeyStatement(
-                                    database, table, tableSchema.getFieldNames(), pkNames);
+                    dialect.getInsertIntoStatement(database, table, tableSchema.getFieldNames());
             reducedExecutor.setInsertExecutor(
                     createSimpleExecutor(insertSql, tableSchema, dialect.getRowConverter()));
             log.info(
-                    "Table {} Oracle snapshot INSERT uses IGNORE_ROW_ON_DUPKEY_INDEX, UPDATE stays MERGE",
+                    "Table {} Oracle INSERT uses plain INSERT, UPDATE stays MERGE",
                     table);
         }
         return reducedExecutor;

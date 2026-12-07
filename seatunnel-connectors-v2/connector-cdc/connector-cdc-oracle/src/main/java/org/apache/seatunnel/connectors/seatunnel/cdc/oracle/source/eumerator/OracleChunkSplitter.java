@@ -82,6 +82,18 @@ public class OracleChunkSplitter extends AbstractJdbcSourceChunkSplitter {
         return OracleUtils.queryApproximateRowCnt(jdbc, tableId);
     }
 
+    /**
+     * Oracle 采样会把分片列整列读到 JobManager，大表上会堵住 checkpoint。不均匀分布改为按主键逐段切分。
+     */
+    @Override
+    protected boolean useSamplingSharding(int shardCount, int sampleShardingThreshold) {
+        log.info(
+                "Skip sampling sharding for Oracle, shardCount={}, sampleShardingThreshold={}",
+                shardCount,
+                sampleShardingThreshold);
+        return false;
+    }
+
     @Override
     public String buildSplitScanQuery(
             TableId tableId,
@@ -96,6 +108,7 @@ public class OracleChunkSplitter extends AbstractJdbcSourceChunkSplitter {
         return OracleTypeUtils.convertFromColumn(splitColumn);
     }
 
+    @Override
     protected int ObjectCompare(Object obj1, Object obj2) {
         if (obj1 instanceof ROWID && obj2 instanceof ROWID) {
             return ROWID.compareBytes(((ROWID) obj1).getBytes(), ((ROWID) obj2).getBytes());

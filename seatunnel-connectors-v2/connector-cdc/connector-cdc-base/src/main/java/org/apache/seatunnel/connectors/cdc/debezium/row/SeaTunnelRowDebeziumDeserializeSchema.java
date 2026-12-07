@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.event.handler.DataTypeChangeEventDispatcher;
 import org.apache.seatunnel.api.table.event.handler.DataTypeChangeEventHandler;
+import org.apache.seatunnel.api.table.type.CdcInsertOrigin;
 import org.apache.seatunnel.api.table.type.MultipleRowType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -179,12 +180,17 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             SeaTunnelRow insert = extractAfterRow(converters, record, messageStruct, valueSchema);
             insert.setRowKind(RowKind.INSERT);
             insert.setTableId(tableId);
-            collector.collect(insert);
+            collect(
+                    collector,
+                    insert,
+                    operation == Envelope.Operation.READ
+                            ? CdcInsertOrigin.Origin.SNAPSHOT
+                            : CdcInsertOrigin.Origin.LOG);
         } else if (operation == Envelope.Operation.DELETE) {
             SeaTunnelRow delete = extractBeforeRow(converters, record, messageStruct, valueSchema);
             delete.setRowKind(RowKind.DELETE);
             delete.setTableId(tableId);
-            collector.collect(delete);
+            collect(collector, delete, CdcInsertOrigin.Origin.LOG);
         } else {
 //            SeaTunnelRow before = extractBeforeRow(converters, record, messageStruct, valueSchema);
 //            before.setRowKind(RowKind.UPDATE_BEFORE);
@@ -194,7 +200,24 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
             SeaTunnelRow after = extractAfterRow(converters, record, messageStruct, valueSchema);
             after.setRowKind(RowKind.UPDATE_AFTER);
             after.setTableId(tableId);
-            collector.collect(after);
+            collect(collector, after, CdcInsertOrigin.Origin.LOG);
+        }
+    }
+
+    private void collect(
+            Collector<SeaTunnelRow> collector, SeaTunnelRow row, CdcInsertOrigin.Origin origin) {
+        if (origin == CdcInsertOrigin.Origin.LOG) {
+            log.info(
+                    "cdc log change emit kind={} table={}",
+                    row.getRowKind(),
+                    row.getTableId());
+        }
+        CdcInsertOrigin.Origin previous = CdcInsertOrigin.get();
+        CdcInsertOrigin.set(origin);
+        try {
+            collector.collect(row);
+        } finally {
+            CdcInsertOrigin.restore(previous);
         }
     }
 

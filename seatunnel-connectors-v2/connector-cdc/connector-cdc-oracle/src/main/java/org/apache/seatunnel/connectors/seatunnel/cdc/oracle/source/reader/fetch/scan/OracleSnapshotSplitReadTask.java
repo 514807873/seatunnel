@@ -211,49 +211,45 @@ public class OracleSnapshotSplitReadTask extends AbstractSnapshotChangeEventSour
                 selectSql);
 
         try (PreparedStatement selectStatement =
-                        OracleUtils.readTableSplitDataStatement(
-                                jdbcConnection,
-                                selectSql,
-                                snapshotSplit.getSplitStart() == null,
-                                snapshotSplit.getSplitEnd() == null,
-                                snapshotSplit.getSplitStart(),
-                                snapshotSplit.getSplitEnd(),
-                                snapshotSplit.getSplitKeyType(),
-                                connectorConfig.getSnapshotFetchSize());
-                ResultSet rs = selectStatement.executeQuery()) {
+                OracleUtils.readTableSplitDataStatement(
+                        jdbcConnection,
+                        selectSql,
+                        snapshotSplit.getSplitStart() == null,
+                        snapshotSplit.getSplitEnd() == null,
+                        snapshotSplit.getSplitStart(),
+                        snapshotSplit.getSplitEnd(),
+                        snapshotSplit.getSplitKeyType(),
+                        connectorConfig.getSnapshotFetchSize())) {
+            try (ResultSet rs = selectStatement.executeQuery()) {
+                ColumnUtils.ColumnArray columnArray = ColumnUtils.toArray(rs, table);
+                ColumnConverter[] columnConverters =
+                        createColumnConverters(table, columnArray.getColumns().length);
+                long rows = 0;
+                Threads.Timer logTimer = getTableScanLogTimer();
 
-            ColumnUtils.ColumnArray columnArray = ColumnUtils.toArray(rs, table);
-            long rows = 0;
-            Threads.Timer logTimer = getTableScanLogTimer();
-
-            while (rs.next()) {
-                rows++;
-                final Object[] row = new Object[columnArray.getGreatestColumnPosition()];
-                for (int i = 0; i < columnArray.getColumns().length; i++) {
-                    Column actualColumn = table.columns().get(i);
-                    row[columnArray.getColumns()[i].position() - 1] =
-                            readField(rs, i + 1, actualColumn, table);
+                while (rs.next()) {
+                    rows++;
+                    final Object[] row = new Object[columnArray.getGreatestColumnPosition()];
+                    for (int i = 0; i < columnArray.getColumns().length; i++) {
+                        row[columnArray.getColumns()[i].position() - 1] =
+                                columnConverters[i].read(rs, i + 1);
+                    }
+                    if (logTimer.expired()) {
+                        long stop = clock.currentTimeInMillis();
+                        LOG.info(
+                                "Exported {} records for split '{}' after {}",
+                                rows,
+                                snapshotSplit.splitId(),
+                                Strings.duration(stop - exportStart));
+                        snapshotProgressListener.rowsScanned(table.id(), rows);
+                        logTimer = getTableScanLogTimer();
+                    }
+                    dispatcher.dispatchSnapshotEvent(
+                            table.id(),
+                            getChangeRecordEmitter(snapshotContext, table.id(), row),
+                            snapshotReceiver);
                 }
-                if (logTimer.expired()) {
-                    long stop = clock.currentTimeInMillis();
-                    LOG.info(
-                            "Exported {} records for split '{}' after {}",
-                            rows,
-                            snapshotSplit.splitId(),
-                            Strings.duration(stop - exportStart));
-                    snapshotProgressListener.rowsScanned(table.id(), rows);
-                    logTimer = getTableScanLogTimer();
-                }
-                dispatcher.dispatchSnapshotEvent(
-                        table.id(),
-                        getChangeRecordEmitter(snapshotContext, table.id(), row),
-                        snapshotReceiver);
             }
-            LOG.info(
-                    "Finished exporting {} records for split '{}', total duration '{}'",
-                    rows,
-                    snapshotSplit.splitId(),
-                    Strings.duration(clock.currentTimeInMillis() - exportStart));
         } catch (SQLException e) {
             throw new ConnectException("Snapshotting of table " + table.id() + " failed", e);
         }
@@ -270,22 +266,52 @@ public class OracleSnapshotSplitReadTask extends AbstractSnapshotChangeEventSour
     }
 
     /**
-     * copied from io.debezium.connector.oracle.antlr.listener.ParserUtils#convertValueToSchemaType.
+     * 快照期间列类型不变，每列只建一次转换器。
      */
-    private Object readField(ResultSet rs, int fieldNo, Column actualColumn, Table actualTable)
-            throws SQLException {
-
+    private ColumnConverter[] createColumnConverters(Table table, int columnCount) {
         OracleValueConverters oracleValueConverters =
                 new OracleValueConverters(connectorConfig, jdbcConnection);
-
-        final SchemaBuilder schemaBuilder = oracleValueConverters.schemaBuilder(actualColumn);
-        if (schemaBuilder == null) {
-            return null;
+        ColumnConverter[] columnConverters = new ColumnConverter[columnCount];
+        for (int i = 0; i < columnCount; i++) {
+            Column column = table.columns().get(i);
+            SchemaBuilder schemaBuilder = oracleValueConverters.schemaBuilder(column);
+            if (schemaBuilder == null) {
+                columnConverters[i] = ColumnConverter.skip();
+                continue;
+            }
+            Schema schema = schemaBuilder.build();
+            Field field = new Field(column.name(), 1, schema);
+            columnConverters[i] =
+                    new ColumnConverter(oracleValueConverters.converter(column, field));
         }
-        Schema schema = schemaBuilder.build();
-        Field field = new Field(actualColumn.name(), 1, schema);
-        final ValueConverter valueConverter = oracleValueConverters.converter(actualColumn, field);
-        return valueConverter.convert(rs.getObject(fieldNo));
+        return columnConverters;
+    }
+
+    private static final class ColumnConverter {
+
+        private final boolean skip;
+        private final ValueConverter converter;
+
+        private ColumnConverter(ValueConverter converter) {
+            this.skip = false;
+            this.converter = converter;
+        }
+
+        private static ColumnConverter skip() {
+            return new ColumnConverter(true);
+        }
+
+        private ColumnConverter(boolean skip) {
+            this.skip = skip;
+            this.converter = null;
+        }
+
+        private Object read(ResultSet rs, int fieldNo) throws SQLException {
+            if (skip) {
+                return null;
+            }
+            return converter.convert(rs.getObject(fieldNo));
+        }
     }
 
     private static class OracleSnapshotContext

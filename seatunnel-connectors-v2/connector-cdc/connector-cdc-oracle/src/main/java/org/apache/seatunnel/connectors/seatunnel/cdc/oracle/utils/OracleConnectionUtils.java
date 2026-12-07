@@ -89,9 +89,10 @@ public class OracleConnectionUtils {
         final List<TableId> capturedTableIds = new ArrayList<>();
 
         Set<TableId> tableIdSet = new HashSet<>();
+        // 分区表、索引组织表在 ALL_TABLES 上的 TABLESPACE_NAME 为空，表空间记在分区上
         String queryTablesSql =
-                "SELECT OWNER ,TABLE_NAME,TABLESPACE_NAME FROM ALL_TABLES \n"
-                        + "WHERE TABLESPACE_NAME IS NOT NULL AND TABLESPACE_NAME NOT IN ('SYSAUX')";
+                "SELECT OWNER, TABLE_NAME, TABLESPACE_NAME FROM ALL_TABLES "
+                        + "WHERE TABLESPACE_NAME IS NULL OR TABLESPACE_NAME NOT IN ('SYSAUX')";
         try {
             jdbcConnection.query(
                     queryTablesSql,

@@ -158,7 +158,7 @@ public abstract class AbstractJdbcSourceChunkSplitter implements JdbcSourceChunk
             } else {
                 int shardCount = (int) (approximateRowCnt / chunkSize);
                 int inverseSamplingRate = sourceConfig.getInverseSamplingRate();
-                if (sampleShardingThreshold < shardCount) {
+                if (useSamplingSharding(shardCount, sampleShardingThreshold)) {
                     // It is necessary to ensure that the number of data rows sampled by the
                     // sampling rate is greater than the number of shards.
                     // Otherwise, if the sampling rate is too low, it may result in an insufficient
@@ -192,6 +192,13 @@ public abstract class AbstractJdbcSourceChunkSplitter implements JdbcSourceChunk
         } else {
             return splitUnevenlySizedChunks(jdbc, tableId, splitColumnName, min, max, chunkSize);
         }
+    }
+
+    /**
+     * 不均匀大表是否走采样切分。默认在估算分片数超过阈值时采样。
+     */
+    protected boolean useSamplingSharding(int shardCount, int sampleShardingThreshold) {
+        return sampleShardingThreshold < shardCount;
     }
 
     /** Split table into unevenly sized chunks by continuously calculating next chunk max value. */

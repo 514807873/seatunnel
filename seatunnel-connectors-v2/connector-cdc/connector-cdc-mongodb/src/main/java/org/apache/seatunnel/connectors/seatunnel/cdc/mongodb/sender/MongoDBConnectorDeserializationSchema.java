@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.sender;
 
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.type.ArrayType;
+import org.apache.seatunnel.api.table.type.CdcInsertOrigin;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.MultipleRowType;
@@ -66,6 +67,9 @@ import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.Mongo
 import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceOptions.DOCUMENT_KEY;
 import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceOptions.ENCODE_VALUE_FIELD;
 import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceOptions.FULL_DOCUMENT;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceOptions.SNAPSHOT_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceOptions.SNAPSHOT_TRUE;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceOptions.SOURCE_FIELD;
 import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.utils.MongodbRecordUtils.extractBsonDocument;
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkNotNull;
 
@@ -159,7 +163,33 @@ public class MongoDBConnectorDeserializationSchema
             SourceRecord inRecord,
             SeaTunnelRow physicalRow,
             @Nonnull Collector<SeaTunnelRow> collector) {
-        collector.collect(physicalRow);
+        boolean logChange = !isSnapshot(inRecord);
+        if (logChange) {
+            log.info(
+                    "cdc log change emit kind={} table={}",
+                    physicalRow.getRowKind(),
+                    physicalRow.getTableId());
+        }
+        CdcInsertOrigin.Origin previous = CdcInsertOrigin.get();
+        CdcInsertOrigin.set(
+                logChange ? CdcInsertOrigin.Origin.LOG : CdcInsertOrigin.Origin.SNAPSHOT);
+        try {
+            collector.collect(physicalRow);
+        } finally {
+            CdcInsertOrigin.restore(previous);
+        }
+    }
+
+    private boolean isSnapshot(SourceRecord record) {
+        Struct value = (Struct) record.value();
+        if (value == null || value.schema().field(SOURCE_FIELD) == null) {
+            return false;
+        }
+        Struct source = value.getStruct(SOURCE_FIELD);
+        if (source == null || source.schema().field(SNAPSHOT_FIELD) == null) {
+            return false;
+        }
+        return SNAPSHOT_TRUE.equals(source.getString(SNAPSHOT_FIELD));
     }
 
     private SeaTunnelRow extractRowData(
