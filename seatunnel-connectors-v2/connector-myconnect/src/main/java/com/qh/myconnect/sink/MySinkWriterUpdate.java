@@ -78,6 +78,8 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
 
     private final Set sqlErrorType = new HashSet();
     private final String tmpTable;
+    /** ClickHouse 直接覆盖插入：整行直插目标表，无临时表、无删除/比对/合并插入 */
+    private final boolean directInsert;
     private Set<String> ignoreColumns = new HashSet<>();
 
     public MySinkWriterUpdate(SeaTunnelRowType seaTunnelRowType, Context context, ReadonlyConfig config, JobContext jobContext, LocalDateTime startTime) throws SQLException {
@@ -101,7 +103,15 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
         }
         this.startTime = startTime;
         this.jdbcDialect = JdbcDialectFactory.getJdbcDialect(this.jdbcSinkConfig.getDbType());
+        this.directInsert = this.jdbcDialect instanceof ClickHouseDialect
+                && this.preConfig != null && this.preConfig.isDontCompare();
         this.conn = util.getConnection(this.jdbcSinkConfig);
+        log.info("MySinkWriterUpdate 初始化: table={}, dbType={}, directInsert={}, dontCompare={}, insertMode={}, incrementMode={}, batchSize={}",
+                this.table, this.jdbcSinkConfig.getDbType(), this.directInsert,
+                this.preConfig == null ? null : this.preConfig.isDontCompare(),
+                this.preConfig == null ? null : this.preConfig.getInsertMode(),
+                this.preConfig == null ? null : this.preConfig.getIncrementMode(),
+                this.jdbcSinkConfig.getBatchSize());
         if (jdbcDialect instanceof TrinoDialect) {
             try (Statement statement = conn.createStatement()) {
                 String setSessionQuery = "SET SESSION hive.insert_existing_partitions_behavior = 'APPEND'";
@@ -181,7 +191,10 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
         try {
             List<String> columns = this.columnMappers.stream().map(ColumnMapper::getSinkColumnName).collect(Collectors.toList());
             List<String> values = this.columnMappers.stream().map(x -> x.getValueSupplier().get()).collect(Collectors.toList());
-            sql = jdbcDialect.insertTmpTableSql(this.jdbcSinkConfig, columns, values);
+            sql = directInsert
+                    ? jdbcDialect.insertTableSql(this.jdbcSinkConfig, columns, values)
+                    : jdbcDialect.insertTmpTableSql(this.jdbcSinkConfig, columns, values);
+            log.info("insertToDb: directInsert={}, 写入表={}, 本批行数={}, sql={}", directInsert, directInsert ? this.table : this.tmpTable, this.cld.size(), sql);
             boolean hasError = false;
             try (PreparedStatement psUpsert = conn.prepareStatement(sql)) {
                 for (SeaTunnelRow seaTunnelRow : this.cld) {
@@ -243,7 +256,17 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
             List<SubTaskStatus> subTaskStatus1 = util.getSubTaskStatus(subTaskStatus);
             int done = (int) subTaskStatus1.stream().filter(x -> !x.getStatus().equalsIgnoreCase("done")).count();
             log.info("subTaskStatus:" + done);
-            if (done == 0) {
+            if (directInsert) {
+                midCount.setInsertCount(midCount.getWriteCount());
+                log.info("ClickHouse 直接覆盖插入：数据已直插目标表 " + this.table + "，跳过删除/比对/合并插入");
+                log.info("直插计数明细: writeCount={}, qualityCount={}, errorCount={}, insertCount={}, updateCount={}, deleteCount={}, keepCount={}",
+                        midCount.getWriteCount(), midCount.getQualityCount(), midCount.getErrorCount(),
+                        midCount.getInsertCount(), midCount.getUpdateCount(), midCount.getDeleteCount(), midCount.getKeepCount());
+            }
+            if (done == 0 && !directInsert) {
+                log.info("走临时表合并路径: table={}, tmpTable={}, openDelete={}, dontCompare={}, autoTimestampReady={}, recordOperateReady={}",
+                        this.table, this.tmpTable, preConfig.isOpenDelete(), preConfig.isDontCompare(),
+                        preConfig.isAutoTimestampReady(), preConfig.isRecordOperateReady());
                 prepareAutoTimestamp(conn);
                 List<ColumnMapper> ucColumns =
                         this.columnMappers.stream()
@@ -387,10 +410,13 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
     }
 
     private void insertToDbOneByOne() {
+        log.info("insertToDbOneByOne: 批量失败转逐行, directInsert={}, 写入表={}, 行数={}", directInsert, directInsert ? this.table : this.tmpTable, this.cld.size());
         try {
             List<String> columns = this.columnMappers.stream().map(ColumnMapper::getSinkColumnName).collect(Collectors.toList());
             List<String> values = this.columnMappers.stream().map(x -> x.getValueSupplier().get()).collect(Collectors.toList());
-            String sql = jdbcDialect.insertTmpTableSql(this.jdbcSinkConfig, columns, values);
+            String sql = directInsert
+                    ? jdbcDialect.insertTableSql(this.jdbcSinkConfig, columns, values)
+                    : jdbcDialect.insertTmpTableSql(this.jdbcSinkConfig, columns, values);
             for (SeaTunnelRow seaTunnelRow : this.cld) {
                 if (seaTunnelRow != null) {
                     try (PreparedStatement psUpsert = conn.prepareStatement(sql)) {

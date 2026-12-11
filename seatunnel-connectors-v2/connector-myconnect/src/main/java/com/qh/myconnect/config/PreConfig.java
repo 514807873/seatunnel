@@ -112,7 +112,11 @@ public class PreConfig implements Serializable {
             }
         }
 
-        if (this.insertMode.equalsIgnoreCase("increment") && null != this.incrementMode && this.incrementMode.equalsIgnoreCase("update")) {
+        log.info("doPreConfig 判定: table={}, dbType={}, insertMode={}, incrementMode={}, dontCompare={}, CH直插={}",
+                tableName, jdbcSinkConfig.getDbType(), this.insertMode, this.incrementMode, this.dontCompare,
+                jdbcSinkConfig.getDbType().equalsIgnoreCase("clickhouse") && this.dontCompare);
+        if (this.insertMode.equalsIgnoreCase("increment") && null != this.incrementMode && this.incrementMode.equalsIgnoreCase("update") && !(jdbcSinkConfig.getDbType().equalsIgnoreCase("clickhouse") && this.dontCompare)) { // CH 直接覆盖插入:直插目标表,不建临时表
+            log.info("增量更新走临时表合并路径: tmpTable=XJ$_" + tableName);
             if (null == jdbcSinkConfig.getPrimaryKeys()
                 || jdbcSinkConfig.getPrimaryKeys().isEmpty()) {
                 throw new RuntimeException(String.format("增量更新模式下,未标示逻辑主键", tableName));
