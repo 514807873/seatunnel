@@ -306,7 +306,7 @@ public class DaMengDialect implements JdbcDialect {
         String delSql =
                 "delete from  <table> a   "
                 + " where not exists "
-                + "       (select  <pks:{pk | <pk.sinkColumnName>}; separator=\" , \"> from <tmpTable> b where <pks:{pk | a.<pk.sinkColumnName>=b.<pk.sinkColumnName> }; separator=\" and \">  ) ";
+                + "       (select  <pks:{pk | \"<pk.sinkColumnName>\"}; separator=\" , \"> from <tmpTable> b where <pks:{pk | a.\"<pk.sinkColumnName>\"=b.\"<pk.sinkColumnName>\" }; separator=\" and \">  ) ";
         ST template = new ST(delSql);
         template.add("table", StringUtils.join(table.split("\\."), "."));
         template.add("tmpTable", ucTable);
@@ -316,6 +316,30 @@ public class DaMengDialect implements JdbcDialect {
         try {
             preparedStatement = connection.prepareStatement(template.render());
             del = preparedStatement.executeUpdate();
+            preparedStatement.close();
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+        return del;
+    }
+
+    public int deleteDataInUc(
+            Connection connection, String table, String ucTable, List<ColumnMapper> ucColumns) {
+        String delSql =
+                "delete from  <table> a   "
+                + " where exists "
+                + "       (select  <pks:{pk | \"<pk.sinkColumnName>\"}; separator=\" , \"> from <tmpTable> b where <pks:{pk | a.\"<pk.sinkColumnName>\"=b.\"<pk.sinkColumnName>\" }; separator=\" and \">  ) ";
+        ST template = new ST(delSql);
+        template.add("table", StringUtils.join(table.split("\\."), "."));
+        template.add("tmpTable", ucTable);
+        template.add("pks", ucColumns);
+        PreparedStatement preparedStatement = null;
+        int del = 0;
+        try {
+            preparedStatement = connection.prepareStatement(template.render());
+            log.info("覆盖插入前执行的删除语句:" + template.render());
+            del = preparedStatement.executeUpdate();
+            connection.commit();
             preparedStatement.close();
         } catch (SQLException e) {
             throw new RuntimeException(e);
@@ -339,14 +363,14 @@ public class DaMengDialect implements JdbcDialect {
                 "update  <table> a   "
                 + " set  <operateColumnName> = '" + deleteFlagValue + "' , <timestampColumnName> = <timestampLiteral> "
                 + " where not exists "
-                + "       (select  <pks:{pk | <pk.sinkColumnName>}; separator=\" , \"> from <tmpTable> b where <pks:{pk | a.<pk.sinkColumnName>=b.<pk.sinkColumnName> }; separator=\" and \">  ) "
+                + "       (select  <pks:{pk | \"<pk.sinkColumnName>\"}; separator=\" , \"> from <tmpTable> b where <pks:{pk | a.\"<pk.sinkColumnName>\"=b.\"<pk.sinkColumnName>\" }; separator=\" and \">  ) "
                 + " and <operateColumnName> !='" + deleteFlagValue + "'";
         ST template = new ST(delSql);
         template.add("table", StringUtils.join(table.split("\\."), "."));
         template.add("tmpTable", ucTable);
         template.add("pks", ucColumns);
-        template.add("operateColumnName", operateColumnName);
-        template.add("timestampColumnName", timestampColumnName);
+        template.add("operateColumnName", quoteIdentifier(operateColumnName));
+        template.add("timestampColumnName", quoteIdentifier(timestampColumnName));
         template.add("timestampLiteral", timestampLiteral);
         PreparedStatement preparedStatement = null;
         int del = 0;

@@ -582,11 +582,11 @@ public interface JdbcDialect extends Serializable {
         String deleteFlagValue = jdbcSinkConfig.getPreConfig().getZipperFlagValue().get(2);
         String delSql =
                 "DELETE  FROM <table> WHERE (<pks:{pk | <pk.sinkColumnName>}; separator=\", \">) IN   (SELECT  <pks:{pk | <pk.sinkColumnName>}; separator=\", \"> FROM <ucTable>  ) "
-                + " and " + operateColumnName + "='" + deleteFlagValue + "'";
+                + " and " + quoteIdentifier(operateColumnName) + "='" + deleteFlagValue + "'";
         if (this instanceof ClickHouseDialect) {
             delSql =
                     "ALTER  TABLE <table> DELETE  WHERE (<pks:{pk | <pk.sinkColumnName>}; separator=\", \">) IN   (SELECT  <pks:{pk | <pk.sinkColumnName>}; separator=\", \"> FROM <ucTable>  ) "
-                    + " and " + operateColumnName + "='" + deleteFlagValue + "' ";
+                    + " and " + quoteIdentifier(operateColumnName) + "='" + deleteFlagValue + "' ";
             if (StringUtils.isNoneBlank(jdbcSinkConfig.getPreConfig().getClusterName())) {
                 delSql += " SETTINGS allow_nondeterministic_mutations = 1 ";
             }
@@ -600,7 +600,14 @@ public interface JdbcDialect extends Serializable {
             template.add("table", table);
             template.add("ucTable", ucTable);
         }
-        template.add("pks", ucColumns);
+        List<ColumnMapper> quotedPks = ucColumns.stream()
+                .map(x -> {
+                    ColumnMapper quoted = new ColumnMapper();
+                    quoted.setSinkColumnName(quoteIdentifier(x.getSinkColumnName()));
+                    return quoted;
+                })
+                .collect(Collectors.toList());
+        template.add("pks", quotedPks);
         PreparedStatement preparedStatement = null;
         try {
             preparedStatement = connection.prepareStatement(template.render());
@@ -820,7 +827,7 @@ public interface JdbcDialect extends Serializable {
             && jdbcSinkConfig.getPreConfig().isRecordOperate()
             && jdbcSinkConfig.getPreConfig().isAutoTimestamp()
         ) {
-            tmpSql += " and (" + operateColumnName + " != '" + deleteFlagValue + "' or " + operateColumnName + " is null)";
+            tmpSql += " and (" + quoteIdentifier(operateColumnName) + " != '" + deleteFlagValue + "' or " + quoteIdentifier(operateColumnName) + " is null)";
         }
 
         List<String> collect = ucColumns.stream().map(this::quoteIdentifier).collect(Collectors.toList());
@@ -936,7 +943,7 @@ public interface JdbcDialect extends Serializable {
             && jdbcSinkConfig.getPreConfig().isRecordOperate()
             && jdbcSinkConfig.getPreConfig().isAutoTimestamp()
         ) {
-            tmpSql += " and (" + operateColumnName + " != '" + deleteFlagValue + "' or " + operateColumnName + " is null)";
+            tmpSql += " and (" + quoteIdentifier(operateColumnName) + " != '" + deleteFlagValue + "' or " + quoteIdentifier(operateColumnName) + " is null)";
         }
         if (jdbcSinkConfig.getPreConfig().isAutoTimestampReady()) {
             applyExtraInsertColumn(collect1, collectCopy, timestampColumnName, jdbcSinkConfig.getPreConfig().getAutoTimestampLiteral());
@@ -1155,7 +1162,7 @@ public interface JdbcDialect extends Serializable {
             && jdbcSinkConfig.getPreConfig().isAutoTimestamp()
             && jdbcSinkConfig.getTable().equalsIgnoreCase(tableName)
         ) {
-            tmpSql += " where  (" + operateColumnName + " != '" + deleteFlagValue + "' or " + operateColumnName + " is null)";
+            tmpSql += " where  (" + quoteIdentifier(operateColumnName) + " != '" + deleteFlagValue + "' or " + quoteIdentifier(operateColumnName) + " is null)";
         }
 
         List<String> columns = columnMappers.stream().map(ColumnMapper::getSinkColumnName).collect(Collectors.toList());
@@ -1384,7 +1391,7 @@ public interface JdbcDialect extends Serializable {
         String currentTimeString = this.currentTimeString(conn, jdbcSinkConfig.getDbSchema(),
                 jdbcSinkConfig.getTable(), jdbcSinkConfig.getPreConfig().getAutoTimestampColumnName());
         String autoTimestampColumnName = jdbcSinkConfig.getPreConfig().getAutoTimestampColumnName();
-        String sql = "update %s set " + autoTimestampColumnName + "=%s where " + autoTimestampColumnName + " is null";
+        String sql = "update %s set " + quoteIdentifier(autoTimestampColumnName) + "=%s where " + quoteIdentifier(autoTimestampColumnName) + " is null";
         if (StringUtils.isNoneBlank(jdbcSinkConfig.getDbSchema())) {
             sql = String.format(sql, jdbcSinkConfig.getDbSchema() + "." + jdbcSinkConfig.getTable(), currentTimeString);
         }
@@ -1403,7 +1410,7 @@ public interface JdbcDialect extends Serializable {
         String currentTimeString = now.format(formatter);
         //只管oracle的 其他的先不管
         if (this instanceof OracleDialect) {
-            String sql = String.format("SELECT  %s from %s WHERE ROWNUM=1", columnName, tableName);
+            String sql = String.format("SELECT  %s from %s WHERE ROWNUM=1", quoteIdentifier(columnName), tableName);
             try {
                 PreparedStatement psUpsert = conn.prepareStatement(sql);
                 String columnTypeName = psUpsert.getMetaData().getColumnTypeName(1);
