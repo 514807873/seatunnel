@@ -108,6 +108,8 @@ public class FlinkExecution implements TaskExecution {
         this.sinkPluginExecuteProcessor =
                 new SinkExecuteProcessor(
                         jarPaths, envConfig, config.getConfigList(Constants.SINK), jobContext);
+        appendRuntimeLibJars(config);
+        deduplicateJarPaths();
 
         this.flinkRuntimeEnvironment =
                 FlinkRuntimeEnvironment.getInstance(this.registerPlugin(config, jarPaths),jobContext);
@@ -153,6 +155,8 @@ public class FlinkExecution implements TaskExecution {
         this.sinkPluginExecuteProcessor =
                 new SinkExecuteProcessor(
                         jarPaths, envConfig, config.getConfigList(Constants.SINK), jobContext);
+        appendRuntimeLibJars(config);
+        deduplicateJarPaths();
 
         this.flinkRuntimeEnvironment =
                 FlinkRuntimeEnvironment.getInstance(this.registerPlugin(config, jarPaths),jobContext);
@@ -232,8 +236,30 @@ public class FlinkExecution implements TaskExecution {
                 url ->
                         FlinkAbstractPluginExecuteProcessor.ADD_URL_TO_CLASSLOADER.accept(
                                 Thread.currentThread().getContextClassLoader(), url));
-        // Ship only runtime-needed lib jars to TM; skip unused vendor SDKs.
-        jarPaths.addAll(filterRuntimeLibJars(libJars));
+    }
+
+    /**
+     * TM 只带本作业需要的 lib：transform、质量组件、以及 source/sink 实际库类型对应的驱动。
+     * 解析不到库类型时回退到旧的宽过滤，避免漏驱动。
+     */
+    private void appendRuntimeLibJars(Config config) {
+        List<URL> libJars = pathsToUrls(Common.getLibJars());
+        jarPaths.addAll(selectRuntimeLibJars(config, libJars));
+    }
+
+    private void deduplicateJarPaths() {
+        Set<String> seen = new LinkedHashSet<>();
+        List<URL> unique = new ArrayList<>();
+        for (URL jarUrl : jarPaths) {
+            if (jarUrl == null) {
+                continue;
+            }
+            if (seen.add(jarUrl.toString())) {
+                unique.add(jarUrl);
+            }
+        }
+        jarPaths.clear();
+        jarPaths.addAll(unique);
     }
 
     private List<URL> pathsToUrls(List<Path> paths) {
@@ -250,21 +276,233 @@ public class FlinkExecution implements TaskExecution {
                 .collect(Collectors.toList());
     }
 
-    /**
-     * Keep transform / JDBC driver jars for TM; drop unused vendor drivers from pipeline.jars.
-     */
-    private List<URL> filterRuntimeLibJars(List<URL> libJars) {
+    private List<URL> selectRuntimeLibJars(Config config, List<URL> libJars) {
+        Set<String> plugins = new LinkedHashSet<>();
+        Set<String> dbHints = new LinkedHashSet<>();
+        collectJobHints(config, plugins, dbHints);
+        boolean jdbcLike = containsAny(plugins, "jdbc", "xjjdbc", "sqlcdc")
+                || plugins.stream().anyMatch(name -> name.contains("cdc"));
+        boolean unknownJdbc = jdbcLike && (dbHints.isEmpty() || !canPreciselySelect(dbHints, libJars));
         List<URL> runtimeJars = new ArrayList<>();
         for (URL jarUrl : libJars) {
             String name = new File(jarUrl.getFile()).getName().toLowerCase();
-            if (isRuntimeLibJar(name)) {
+            if (keepRuntimeLibJar(name, dbHints, jdbcLike, unknownJdbc)) {
                 runtimeJars.add(jarUrl);
             }
         }
+        LOGGER.info(
+                "Runtime lib jars for TM: plugins={}, dbHintCount={}, fallback={}, selected={}/{}",
+                plugins,
+                dbHints.size(),
+                unknownJdbc,
+                runtimeJars.size(),
+                libJars.size());
         return runtimeJars;
     }
 
-    private boolean isRuntimeLibJar(String jarName) {
+    private void collectJobHints(Config config, Set<String> plugins, Set<String> dbHints) {
+        for (String section : Arrays.asList(Constants.SOURCE, Constants.TRANSFORM, Constants.SINK)) {
+            if (!config.hasPath(section)) {
+                continue;
+            }
+            for (Config plugin : config.getConfigList(section)) {
+                if (plugin.hasPath("plugin_name")) {
+                    plugins.add(plugin.getString("plugin_name").toLowerCase());
+                }
+                for (String key :
+                        Arrays.asList(
+                                "db_type",
+                                "dbType",
+                                "driver",
+                                "url",
+                                "dialect",
+                                "base-url",
+                                "base_url")) {
+                    if (!plugin.hasPath(key)) {
+                        continue;
+                    }
+                    String value = plugin.getString(key);
+                    if (value == null || value.isEmpty()) {
+                        continue;
+                    }
+                    String lower = value.toLowerCase();
+                    if (("url".equals(key) || "base-url".equals(key) || "base_url".equals(key))
+                            && !lower.startsWith("jdbc:")) {
+                        continue;
+                    }
+                    dbHints.add(lower);
+                }
+            }
+        }
+    }
+
+    private boolean keepRuntimeLibJar(
+            String jarName, Set<String> dbHints, boolean jdbcLike, boolean unknownJdbc) {
+        if (jarName.contains("transform") || jarName.contains("quality-checker")) {
+            return true;
+        }
+        // ClickHouse / CDC 等驱动依赖 netty，漏带会直接起不来。
+        if (jarName.contains("netty-")) {
+            return true;
+        }
+        if (!jdbcLike) {
+            return false;
+        }
+        // XJJDBC/JDBC 会回写盘古 MySQL，驱动必须在。
+        if (jarName.contains("mysql-connector")) {
+            return true;
+        }
+        if (unknownJdbc) {
+            return isLegacyRuntimeLibJar(jarName);
+        }
+        return matchesDbHint(jarName, dbHints);
+    }
+
+    private boolean matchesDbHint(String jarName, Set<String> dbHints) {
+        for (String hint : dbHints) {
+            if (containsHint(hint, "oracle")
+                    && (jarName.contains("ojdbc")
+                            || jarName.contains("orai18n")
+                            || jarName.startsWith("xdb"))) {
+                return true;
+            }
+            if (containsHint(hint, "mysql", "doris") && jarName.contains("mysql-connector")) {
+                return true;
+            }
+            if (containsHint(hint, "mariadb") && jarName.contains("mariadb")) {
+                return true;
+            }
+            if (containsHint(hint, "clickhouse") && jarName.contains("clickhouse")) {
+                return true;
+            }
+            if (containsHint(hint, "sqlserver", "mssql") && jarName.contains("mssql")) {
+                return true;
+            }
+            if (containsHint(hint, "pgsql", "postgres", "vastbase", "gauss")
+                    && jarName.contains("postgresql")) {
+                return true;
+            }
+            if (containsHint(hint, "dameng", "dmjdbc") && jarName.contains("dmjdbc")) {
+                return true;
+            }
+            if (containsHint(hint, "hexadb") && jarName.contains("hexadb")) {
+                return true;
+            }
+            if (containsHint(hint, "trino") && jarName.contains("trino")) {
+                return true;
+            }
+            if (containsHint(hint, "db2") && jarName.contains("db2")) {
+                return true;
+            }
+            if (containsHint(hint, "redshift") && jarName.contains("redshift")) {
+                return true;
+            }
+            if (containsHint(hint, "sqlite") && jarName.contains("sqlite")) {
+                return true;
+            }
+            if (containsHint(hint, "tablestore") && jarName.contains("tablestore")) {
+                return true;
+            }
+            if (containsHint(hint, "tera") && jarName.contains("terajdbc")) {
+                return true;
+            }
+            if (containsHint(hint, "highgo") && jarName.contains("highgo")) {
+                return true;
+            }
+            if (containsHint(hint, "king_base", "kingbase") && jarName.contains("kingbase")) {
+                return true;
+            }
+            if (containsHint(hint, "polardb") && jarName.contains("polardb")) {
+                return true;
+            }
+            if (containsHint(hint, "oscar") && jarName.contains("oscar")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isKnownDbHint(String hint) {
+        return containsHint(
+                hint,
+                "oracle",
+                "mysql",
+                "doris",
+                "mariadb",
+                "clickhouse",
+                "sqlserver",
+                "mssql",
+                "pgsql",
+                "postgres",
+                "vastbase",
+                "gauss",
+                "dameng",
+                "dmjdbc",
+                "hexadb",
+                "trino",
+                "db2",
+                "redshift",
+                "sqlite",
+                "tablestore",
+                "tera",
+                "highgo",
+                "king_base",
+                "kingbase",
+                "polardb",
+                "oscar");
+    }
+
+    private boolean hasMatchingLibJar(String hint, List<URL> libJars) {
+        for (URL jarUrl : libJars) {
+            String name = new File(jarUrl.getFile()).getName().toLowerCase();
+            if (matchesDbHint(name, Collections.singleton(hint))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean containsHint(String hint, String... tokens) {
+        for (String token : tokens) {
+            if (hint.contains(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 每个库提示都能识别，且镜像 lib 里确实有对应驱动时，才走精确过滤。
+     * HIGHGO/KING_BASE 等驱动当前不在 lib 中，回退旧宽过滤，保持与现网一致。
+     */
+    private boolean canPreciselySelect(Set<String> dbHints, List<URL> libJars) {
+        for (String hint : dbHints) {
+            if (!isKnownDbHint(hint)) {
+                return false;
+            }
+            if (containsHint(hint, "mysql", "doris") && !containsHint(hint, "mariadb")) {
+                continue;
+            }
+            if (!hasMatchingLibJar(hint, libJars)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean containsAny(Set<String> values, String... tokens) {
+        for (String value : values) {
+            for (String token : tokens) {
+                if (value.contains(token)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 旧宽过滤，仅在 JDBC 作业解析不到库类型时兜底。 */
+    private boolean isLegacyRuntimeLibJar(String jarName) {
         return jarName.contains("transform")
                 || jarName.contains("jdbc")
                 || jarName.contains("mysql-connector")
