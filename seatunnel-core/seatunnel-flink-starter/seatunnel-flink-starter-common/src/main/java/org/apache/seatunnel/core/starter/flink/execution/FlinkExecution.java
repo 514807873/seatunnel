@@ -209,8 +209,9 @@ public class FlinkExecution implements TaskExecution {
     /**
      * Load env.jars / plugins lib / seatunnel lib onto the JM classloader for SPI discovery
      * (e.g. TableTransformFactory in seatunnel-transforms-v2).
-     * pipeline.jars only keeps env.jars, plugins lib, discovered connectors, and filtered
-     * runtime lib jars (transform / JDBC drivers).
+     * pipeline.classpaths keeps env.jars, plugins lib, discovered connectors, and filtered
+     * runtime lib jars (transform / JDBC drivers). These files already exist on JM/TM
+     * local disk, so they must not go through pipeline.jars / Blob.
      * Note: do not use local:// here — Flink 1.15 ConfigUtils.decodeListFromConfig uses
      * java.net.URL and rejects unknown protocol "local".
      */
@@ -525,9 +526,7 @@ public class FlinkExecution implements TaskExecution {
     }
 
     private Config registerPlugin(Config config, List<URL> jars) {
-        config =
-                this.injectJarsToConfig(
-                        config, ConfigUtil.joinPath("env", "pipeline", "jars"), jars);
+        // JM/TM 同镜像，本地 jar 只挂 classpaths，避免再走 Blob 分发。
         return this.injectJarsToConfig(
                 config, ConfigUtil.joinPath("env", "pipeline", "classpaths"), jars);
     }
