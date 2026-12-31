@@ -24,10 +24,15 @@ import org.apache.seatunnel.connectors.seatunnel.mongodb.internal.MongodbClientP
 
 import org.apache.commons.lang3.tuple.ImmutablePair;
 
+import org.bson.BsonBinaryWriter;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
 import org.bson.Document;
+import org.bson.codecs.BsonDocumentCodec;
+import org.bson.codecs.EncoderContext;
+import org.bson.io.BasicOutputBuffer;
 
+import com.mongodb.MongoException;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.Sorts;
@@ -53,6 +58,10 @@ public class SamplingSplitStrategy implements MongoSplitStrategy, Serializable {
 
     private final long sizePerSplit;
 
+    private static final int COMMAND_NOT_SUPPORTED_ON_VIEW = 166;
+
+    private static final BsonDocumentCodec BSON_DOCUMENT_CODEC = new BsonDocumentCodec();
+
     SamplingSplitStrategy(
             MongodbClientProvider clientProvider,
             String splitKey,
@@ -74,7 +83,17 @@ public class SamplingSplitStrategy implements MongoSplitStrategy, Serializable {
         long count = numAndAvgSize.getLeft();
         long avgSize = numAndAvgSize.getRight();
 
-        long numDocumentsPerSplit = sizePerSplit / avgSize;
+        // avgSize 为 0 时无法按大小切分，有数据则退回单分片
+        if (avgSize <= 0) {
+            if (count > 0) {
+                return Lists.newArrayList(
+                        MongoSplitUtils.createMongoSplit(
+                                0, matchQuery, projection, splitKey, null, null));
+            }
+            return Lists.newArrayList();
+        }
+
+        long numDocumentsPerSplit = Math.max(1L, sizePerSplit / avgSize);
         int numSplits = (int) Math.ceil((double) count / numDocumentsPerSplit);
         int numSamples = (int) Math.floor(samplesPerSplit * numSplits);
 
@@ -107,29 +126,83 @@ public class SamplingSplitStrategy implements MongoSplitStrategy, Serializable {
         String collectionName =
                 clientProvider.getDefaultCollection().getNamespace().getCollectionName();
         BsonDocument statsCmd = new BsonDocument("collStats", new BsonString(collectionName));
-        Document res = clientProvider.getDefaultDatabase().runCommand(statsCmd);
-        long total = res.getInteger("count");
-        Object avgDocumentBytes = res.get("avgObjSize");
-        long avgObjSize =
-                Optional.ofNullable(avgDocumentBytes)
-                        .map(
-                                docBytes -> {
-                                    if (docBytes instanceof Integer) {
-                                        return ((Integer) docBytes).longValue();
-                                    } else if (docBytes instanceof Double) {
-                                        return ((Double) docBytes).longValue();
-                                    } else {
-                                        return 0L;
-                                    }
-                                })
-                        .orElse(0L);
+        try {
+            Document res = clientProvider.getDefaultDatabase().runCommand(statsCmd);
+            long total = res.getInteger("count");
+            Object avgDocumentBytes = res.get("avgObjSize");
+            long avgObjSize =
+                    Optional.ofNullable(avgDocumentBytes)
+                            .map(
+                                    docBytes -> {
+                                        if (docBytes instanceof Integer) {
+                                            return ((Integer) docBytes).longValue();
+                                        } else if (docBytes instanceof Double) {
+                                            return ((Double) docBytes).longValue();
+                                        } else {
+                                            return 0L;
+                                        }
+                                    })
+                            .orElse(0L);
 
-        if (matchQuery == null || matchQuery.isEmpty()) {
-            return ImmutablePair.of(total, avgObjSize);
-        } else {
+            if (matchQuery == null || matchQuery.isEmpty()) {
+                return ImmutablePair.of(total, avgObjSize);
+            }
             return ImmutablePair.of(
                     clientProvider.getDefaultCollection().countDocuments(matchQuery), avgObjSize);
+        } catch (MongoException e) {
+            // MongoDB 不支持对 view 执行 collStats
+            if (e.getCode() != COMMAND_NOT_SUPPORTED_ON_VIEW) {
+                throw e;
+            }
+            return getViewDocumentNumAndAvgSize();
         }
+    }
+
+    private ImmutablePair<Long, Long> getViewDocumentNumAndAvgSize() {
+        long total = countMatchedDocuments();
+        return ImmutablePair.of(total, estimateAvgObjSize());
+    }
+
+    private long countMatchedDocuments() {
+        if (matchQuery == null || matchQuery.isEmpty()) {
+            return clientProvider.getDefaultCollection().countDocuments();
+        }
+        return clientProvider.getDefaultCollection().countDocuments(matchQuery);
+    }
+
+    /**
+     * 抽样估算平均文档大小，供 view 在无法执行 collStats 时计算分片数
+     */
+    private long estimateAvgObjSize() {
+        int sampleSize = (int) Math.max(samplesPerSplit, 1L);
+        List<BsonDocument> samples =
+                clientProvider
+                        .getDefaultCollection()
+                        .aggregate(
+                                Lists.newArrayList(
+                                        Aggregates.match(
+                                                matchQuery == null
+                                                        ? new BsonDocument()
+                                                        : matchQuery),
+                                        Aggregates.sample(sampleSize)))
+                        .allowDiskUse(true)
+                        .into(Lists.newArrayList());
+        if (samples.isEmpty()) {
+            return 0L;
+        }
+        long totalBytes = 0L;
+        for (BsonDocument sample : samples) {
+            totalBytes += bsonSize(sample);
+        }
+        return Math.max(1L, totalBytes / samples.size());
+    }
+
+    private int bsonSize(BsonDocument document) {
+        BasicOutputBuffer buffer = new BasicOutputBuffer();
+        try (BsonBinaryWriter writer = new BsonBinaryWriter(buffer)) {
+            BSON_DOCUMENT_CODEC.encode(writer, document, EncoderContext.builder().build());
+        }
+        return buffer.getSize();
     }
 
     private List<BsonDocument> sampleCollection(int numSamples) {

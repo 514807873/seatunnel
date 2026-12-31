@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.mongodb.source.reader;
 
-import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
-
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -29,6 +27,7 @@ import org.apache.seatunnel.connectors.seatunnel.mongodb.source.split.MongoSplit
 
 import org.bson.BsonDocument;
 
+import com.mongodb.MongoQueryException;
 import com.mongodb.client.MongoCursor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -43,6 +42,9 @@ import java.util.stream.StreamSupport;
 /** MongoReader reads MongoDB by splits (queries). */
 @Slf4j
 public class MongodbReader implements SourceReader<SeaTunnelRow, MongoSplit> {
+
+    /** MongoDB view / aggregation pipeline does not allow noCursorTimeout. */
+    private static final int INVALID_PIPELINE_OPERATOR = 168;
 
     private final Queue<MongoSplit> pendingSplits;
 
@@ -110,15 +112,30 @@ public class MongodbReader implements SourceReader<SeaTunnelRow, MongoSplit> {
     }
 
     private void getCursor(MongoSplit split) {
-        cursor =
-                clientProvider
-                        .getDefaultCollection()
-                        .find(split.getQuery())
-                        .projection(split.getProjection())
-                        .batchSize(readOptions.getFetchSize())
-                        .noCursorTimeout(readOptions.isNoCursorTimeout())
-                        .maxTime(readOptions.getMaxTimeMS(), TimeUnit.MINUTES)
-                        .iterator();
+        boolean noCursorTimeout = readOptions.isNoCursorTimeout();
+        try {
+            cursor = openCursor(split, noCursorTimeout);
+        } catch (MongoQueryException e) {
+            if (noCursorTimeout && e.getErrorCode() == INVALID_PIPELINE_OPERATOR) {
+                log.warn(
+                        "noCursorTimeout is not supported for this MongoDB resource (e.g. view), retrying without it: {}",
+                        e.getErrorMessage());
+                cursor = openCursor(split, false);
+                return;
+            }
+            throw e;
+        }
+    }
+
+    private MongoCursor<BsonDocument> openCursor(MongoSplit split, boolean noCursorTimeout) {
+        return clientProvider
+                .getDefaultCollection()
+                .find(split.getQuery())
+                .projection(split.getProjection())
+                .batchSize(readOptions.getFetchSize())
+                .noCursorTimeout(noCursorTimeout)
+                .maxTime(readOptions.getMaxTimeMS(), TimeUnit.MINUTES)
+                .iterator();
     }
 
     private Stream<BsonDocument> cursorToStream() {
@@ -147,7 +164,10 @@ public class MongodbReader implements SourceReader<SeaTunnelRow, MongoSplit> {
     public void notifyCheckpointComplete(long checkpointId) {}
 
     private void closeCurrentSplit() {
-        Preconditions.checkNotNull(cursor);
+        // getCursor 失败时 cursor 仍为 null，直接返回以保留原始异常
+        if (cursor == null) {
+            return;
+        }
         cursor.close();
         cursor = null;
     }
