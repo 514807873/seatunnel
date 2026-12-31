@@ -17,7 +17,6 @@
 
 package com.qh.myconnect.dialect.pgsql;
 
-import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.qh.myconnect.config.PreConfig;
 import org.apache.commons.lang3.StringUtils;
@@ -113,6 +112,20 @@ public class PostgresDialect implements JdbcDialect {
 
     public String quoteIdentifier(String identifier) {
         return "\"" + identifier + "\"";
+    }
+
+    /**
+     * 复制主键列并加引号，避免改写原始 ColumnMapper
+     */
+    private List<ColumnMapper> quotePkColumns(List<ColumnMapper> ucColumns) {
+        return ucColumns.stream()
+                .map(
+                        x -> {
+                            ColumnMapper quoted = new ColumnMapper();
+                            quoted.setSinkColumnName(this.quoteIdentifier(x.getSinkColumnName()));
+                            return quoted;
+                        })
+                .collect(Collectors.toList());
     }
 
 
@@ -263,12 +276,7 @@ public class PostgresDialect implements JdbcDialect {
 
     public int deleteData(
             Connection connection, String table, String ucTable, List<ColumnMapper> ucColumns) {
-        String jsonString = JSON.toJSONString(ucColumns);
-        List<ColumnMapper> newColumnMappers = JSON.parseArray(jsonString, ColumnMapper.class);
-        newColumnMappers.forEach(
-                x -> {
-                    x.setSinkColumnName("\"" + x.getSinkColumnName() + "\"");
-                });
+        List<ColumnMapper> newColumnMappers = quotePkColumns(ucColumns);
         String delSql =
                 "delete from  <table> a   "
                 + " where not exists "
@@ -301,12 +309,7 @@ public class PostgresDialect implements JdbcDialect {
         String operateColumnName = preConfig.getRecordOperateColumnName();
         String timestampColumnName = preConfig.getAutoTimestampColumnName();
         String timestampLiteral = preConfig.getAutoTimestampLiteral();
-        String jsonString = JSON.toJSONString(ucColumns);
-        List<ColumnMapper> newColumnMappers = JSON.parseArray(jsonString, ColumnMapper.class);
-        newColumnMappers.forEach(
-                x -> {
-                    x.setSinkColumnName(this.quoteIdentifier(x.getSinkColumnName()));
-                });
+        List<ColumnMapper> newColumnMappers = quotePkColumns(ucColumns);
         String delSql =
                 "update  <table> a   "
                 + " set a.<operateColumnName> = '" + deleteFlagValue + "', a.<timestampColumnName> = <timestampLiteral> "
