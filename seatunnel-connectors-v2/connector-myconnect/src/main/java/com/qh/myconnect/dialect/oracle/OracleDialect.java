@@ -157,28 +157,32 @@ public class OracleDialect implements JdbcDialect {
 
     @Override
     public void setPreparedStatementValueByDbType(
-            int position, PreparedStatement preparedStatement, String oracleType, String value)
+            int position, PreparedStatement preparedStatement, String oracleType, Object value)
             throws SQLException {
         if (value == null) {
             preparedStatement.setObject(position, null);
         }
+        else if (value instanceof byte[]) {
+            preparedStatement.setBytes(position, (byte[]) value);
+        }
         else {
+            String textValue = String.valueOf(value);
             switch (oracleType) {
                 case OracleTypeMapper.ORACLE_INTEGER:
-                    preparedStatement.setInt(position, Integer.parseInt(value));
+                    preparedStatement.setInt(position, Integer.parseInt(textValue));
                     break;
                 case OracleTypeMapper.ORACLE_FLOAT:
-                    preparedStatement.setFloat(position, Float.parseFloat(value));
+                    preparedStatement.setFloat(position, Float.parseFloat(textValue));
                     break;
                 case OracleTypeMapper.ORACLE_NUMBER:
-                    preparedStatement.setBigDecimal(position, new BigDecimal(value));
+                    preparedStatement.setBigDecimal(position, new BigDecimal(textValue));
                     break;
                 case OracleTypeMapper.ORACLE_BINARY_DOUBLE:
-                    preparedStatement.setDouble(position, Double.parseDouble(value));
+                    preparedStatement.setDouble(position, Double.parseDouble(textValue));
                     break;
                 case OracleTypeMapper.ORACLE_BINARY_FLOAT:
                 case OracleTypeMapper.ORACLE_REAL:
-                    preparedStatement.setFloat(position, Float.parseFloat(value));
+                    preparedStatement.setFloat(position, Float.parseFloat(textValue));
                     break;
                 case OracleTypeMapper.ORACLE_CHAR:
                 case OracleTypeMapper.ORACLE_NCHAR:
@@ -188,12 +192,12 @@ public class OracleDialect implements JdbcDialect {
                 case OracleTypeMapper.ORACLE_ROWID:
                 case OracleTypeMapper.ORACLE_NCLOB:
                 case OracleTypeMapper.ORACLE_CLOB:
-                    preparedStatement.setString(position, value);
+                    preparedStatement.setString(position, textValue);
                     break;
                 case OracleTypeMapper.ORACLE_DATE:
                     SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
                     try {
-                        java.util.Date date = df.parse(value);
+                        java.util.Date date = df.parse(textValue);
                         preparedStatement.setDate(position, new java.sql.Date(date.getTime()));
                     } catch (ParseException e) {
                         e.printStackTrace();
@@ -203,7 +207,7 @@ public class OracleDialect implements JdbcDialect {
                 case OracleTypeMapper.ORACLE_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
                     SimpleDateFormat df1 = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
                     try {
-                        java.util.Date date = df1.parse(value);
+                        java.util.Date date = df1.parse(textValue);
                         Timestamp timestamp = new Timestamp(date.getTime());
                         preparedStatement.setTimestamp(position, timestamp);
                     } catch (ParseException e) {
@@ -214,7 +218,7 @@ public class OracleDialect implements JdbcDialect {
                 case OracleTypeMapper.ORACLE_RAW:
                 case OracleTypeMapper.ORACLE_LONG_RAW:
                 case OracleTypeMapper.ORACLE_BFILE:
-                    preparedStatement.setBytes(position, value.getBytes());
+                    preparedStatement.setBytes(position, textValue.getBytes());
                     break;
                 // Doesn't support yet
                 case OracleTypeMapper.ORACLE_UNKNOWN:

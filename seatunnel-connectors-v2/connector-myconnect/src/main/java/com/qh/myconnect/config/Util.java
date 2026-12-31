@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.sql.Blob;
 import java.sql.Connection;
 import java.sql.Date;
 import java.sql.Driver;
@@ -36,9 +37,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 
@@ -134,6 +137,8 @@ public class Util {
         return new SeaTunnelRow(fields);
     }
 
+    public static final String BLOB_DATA_URL_PREFIX = "data:image/png;base64,";
+
     public String Object2String(Object value) {
         if (null != value) {
             if (value instanceof java.util.Date) {
@@ -155,14 +160,104 @@ public class Util {
                 return df.format((LocalDateTime) value);
             }
             else if (value instanceof byte[]) {
-                String newValue = Base64.getEncoder().encodeToString((byte[]) value);
-                return "data:image/png;base64," + newValue;
+                return blobToDataUrl((byte[]) value);
+            }
+            else if (value instanceof Blob) {
+                return blobToDataUrl(toByteArray(value));
             }
             else {
                 return String.valueOf(value);
             }
         }
         return null;
+    }
+
+    public static boolean resolveAutoToBase64(PreConfig preConfig) {
+        return preConfig == null || preConfig.isAutoToBase64();
+    }
+
+    public static boolean isClickHouseStringColumn(String sinkDbType, String columnDbType) {
+        if (sinkDbType == null || !sinkDbType.equalsIgnoreCase("clickhouse")) {
+            return false;
+        }
+        return columnDbType == null || columnDbType.toUpperCase().contains("STRING");
+    }
+
+    public static boolean isBinaryColumnType(String columnDbType) {
+        if (columnDbType == null) {
+            return false;
+        }
+        String type = columnDbType.toUpperCase();
+        return type.contains("BLOB")
+                || type.contains("RAW")
+                || type.contains("BYTEA")
+                || type.contains("BINARY")
+                || type.contains("VARBINARY")
+                || "IMAGE".equals(type);
+    }
+
+    /**
+     * ClickHouse String 始终转 dataURL；二进制列跟随 autoToBase64；文本列无法落原始字节，仍转 dataURL
+     */
+    public static boolean shouldBlobToBase64(PreConfig preConfig, String sinkDbType, String columnDbType) {
+        if (isClickHouseStringColumn(sinkDbType, columnDbType)) {
+            return true;
+        }
+        if (columnDbType != null && !isBinaryColumnType(columnDbType)) {
+            return true;
+        }
+        return resolveAutoToBase64(preConfig);
+    }
+
+    public static String blobToDataUrl(byte[] value) {
+        if (value == null) {
+            return null;
+        }
+        return BLOB_DATA_URL_PREFIX + Base64.getEncoder().encodeToString(value);
+    }
+
+    public static byte[] toByteArray(Object value) {
+        if (value instanceof byte[]) {
+            return (byte[]) value;
+        }
+        if (value instanceof Blob) {
+            try {
+                Blob blob = (Blob) value;
+                return blob.getBytes(1, (int) blob.length());
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 写入前按开关转换 BLOB；非二进制值仍走原来的字符串化
+     */
+    public Object convertWriteValue(Object value, boolean blobToBase64) {
+        if (value == null) {
+            return null;
+        }
+        byte[] raw = toByteArray(value);
+        if (raw != null) {
+            return blobToBase64 ? blobToDataUrl(raw) : raw;
+        }
+        return Object2String(value);
+    }
+
+    public Object toSinkBindValue(Object field, JdbcSinkConfig jdbcSinkConfig, String columnDbType) {
+        boolean blobToBase64 = shouldBlobToBase64(
+                jdbcSinkConfig.getPreConfig(), jdbcSinkConfig.getDbType(), columnDbType);
+        return convertWriteValue(field, blobToBase64);
+    }
+
+    public static boolean fieldValueEquals(Object left, Object right) {
+        byte[] leftBytes = toByteArray(left);
+        byte[] rightBytes = toByteArray(right);
+        if (leftBytes != null || rightBytes != null) {
+            return Arrays.equals(leftBytes, rightBytes);
+        }
+        return Objects.equals(left, right);
     }
 
     public void insertLog(StatisticalLog statisticalLog) throws Exception {

@@ -1,7 +1,6 @@
 package com.qh.myconnect.converter;
 
 import cn.hutool.core.util.HexUtil;
-import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.BCUtil;
 import cn.hutool.crypto.SmUtil;
 import cn.hutool.crypto.asymmetric.KeyType;
@@ -9,7 +8,6 @@ import cn.hutool.crypto.asymmetric.SM2;
 import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.crypto.symmetric.AES;
 import cn.hutool.crypto.symmetric.SM4;
-import com.qh.myconnect.config.Base64Utils;
 import com.qh.myconnect.config.JybSm4Util;
 import com.qh.myconnect.config.Util;
 import lombok.Data;
@@ -34,6 +32,12 @@ public class CodeConverter {
     private SM2 sm2;
     private SM4 sm4;
     private JybSm4Util sm4Util;
+    /** true 时 BLOB 先转 dataURL 再加密；false 时直接加密原始字节 */
+    private boolean blobToBase64 = true;
+
+    public void applyBlobConfig(boolean autoToBase64, boolean forceBase64) {
+        this.blobToBase64 = forceBase64 || autoToBase64;
+    }
 
     public Function<Object, Object> dmConverter(String safeCode) {
         return str -> {
@@ -149,39 +153,96 @@ public class CodeConverter {
         }
     }
 
+    /**
+     * 加密前按开关处理 BLOB：转 dataURL，或保留原始字节
+     */
+    private byte[] toEncryptBytes(Object value) {
+        byte[] raw = Util.toByteArray(value);
+        if (raw != null) {
+            if (blobToBase64) {
+                return Util.blobToDataUrl(raw).getBytes();
+            }
+            return raw;
+        }
+        return String.valueOf(value).getBytes();
+    }
+
+    /**
+     * 文本明文保持原字符集：SM2/SM4/MD5 走 UTF-8，AES 仍用平台默认编码
+     */
+    private String toEncryptPlainText(Object value) {
+        byte[] raw = Util.toByteArray(value);
+        if (raw != null && blobToBase64) {
+            return Util.blobToDataUrl(raw);
+        }
+        return String.valueOf(value);
+    }
+
+    private String toCipherHex(Object value) {
+        byte[] raw = Util.toByteArray(value);
+        if (raw != null) {
+            return new String(raw);
+        }
+        return String.valueOf(value);
+    }
+
+    private Object restorePlain(byte[] plain) {
+        if (!blobToBase64) {
+            return plain;
+        }
+        return new String(plain);
+    }
+
     public Function<Object, Object> encryptConverter(String safeCode) {
         return str -> {
             if (safeCode.startsWith("ENCRYPT.AES")) {
                 if (str == null) return null;
-                byte[] encrypt = aes.encrypt(String.valueOf(str).getBytes());
+                byte[] encrypt = aes.encrypt(toEncryptBytes(str));
                 return HexUtil.encodeHexStr(encrypt);
-                /**
-                 * String decryptedContent = aes.decryptStr(encryptedBytes);
-                 */
             }
             if (safeCode.startsWith("ENCRYPT.MD5")) {
                 if (str == null) return null;
-                return DigestUtil.md5Hex(String.valueOf(str));
+                byte[] raw = Util.toByteArray(str);
+                if (raw != null && !blobToBase64) {
+                    return DigestUtil.md5Hex(raw);
+                }
+                return DigestUtil.md5Hex(toEncryptPlainText(str));
             }
             if (safeCode.startsWith("ENCRYPT.SM2")) {
                 if (str == null) return null;
-                return HexUtil.encodeHexStr(sm2.encrypt(String.valueOf(str).getBytes(StandardCharsets.UTF_8), KeyType.PublicKey));
+                byte[] raw = Util.toByteArray(str);
+                byte[] plain = raw != null && !blobToBase64
+                        ? raw
+                        : toEncryptPlainText(str).getBytes(StandardCharsets.UTF_8);
+                return HexUtil.encodeHexStr(sm2.encrypt(plain, KeyType.PublicKey));
             }
             if (safeCode.startsWith("ENCRYPT.SM3")) {
                 if (str == null) return null;
-                return SmUtil.sm3(String.valueOf(str));
+                byte[] raw = Util.toByteArray(str);
+                if (raw != null && !blobToBase64) {
+                    return SmUtil.sm3().digestHex(raw);
+                }
+                return SmUtil.sm3(toEncryptPlainText(str));
             }
             if (safeCode.startsWith("ENCRYPT.SM4")) {
                 if (str == null) return null;
                 if (sm4Util != null) {
                     try {
-                        return sm4Util.encryptEcb(String.valueOf(str));
+                        byte[] raw = Util.toByteArray(str);
+                        if (raw != null && !blobToBase64) {
+                            return sm4Util.encryptEcb(raw);
+                        }
+                        return sm4Util.encryptEcb(toEncryptPlainText(str));
                     } catch (Exception e) {
                         throw new RuntimeException("加密错误", e);
                     }
                 }
                 else {
-                    return sm4.encryptHex(String.valueOf(str));
+                    byte[] raw = Util.toByteArray(str);
+                    if (raw != null && !blobToBase64) {
+                        return sm4.encryptHex(raw);
+                    }
+                    return sm4.encryptHex(toEncryptPlainText(str));
                 }
             }
             return safeCode + '.' + str;
@@ -193,7 +254,7 @@ public class CodeConverter {
             if (safeCode.startsWith("DECRYPT.AES")) {
                 if (str == null) return null;
                 try {
-                    return new String(aes.decrypt(HexUtil.decodeHex((String) str)));
+                    return restorePlain(aes.decrypt(HexUtil.decodeHex(toCipherHex(str))));
                 } catch (Exception e) {
                     throw new RuntimeException("解密错误,请检查秘钥配置", e);
                 }
@@ -201,7 +262,11 @@ public class CodeConverter {
             if (safeCode.startsWith("DECRYPT.SM2")) {
                 if (str == null) return null;
                 try {
-                    return new String(sm2.decrypt(HexUtil.decodeHex(String.valueOf(str)), KeyType.PrivateKey),  StandardCharsets.UTF_8);
+                    byte[] plain = sm2.decrypt(HexUtil.decodeHex(toCipherHex(str)), KeyType.PrivateKey);
+                    if (!blobToBase64) {
+                        return plain;
+                    }
+                    return new String(plain, StandardCharsets.UTF_8);
                 } catch (Exception e) {
                     throw new RuntimeException("解密错误,请检查秘钥配置", e);
                 }
@@ -210,7 +275,10 @@ public class CodeConverter {
                 if (str == null) return null;
                 if (sm4Util != null) {
                     try {
-                        return sm4Util.decryptEcb(String.valueOf(str));
+                        if (!blobToBase64) {
+                            return sm4Util.decryptEcbBytes(toCipherHex(str));
+                        }
+                        return sm4Util.decryptEcb(toCipherHex(str));
                     } catch (Exception e) {
                         throw new RuntimeException("解密错误,请检查秘钥配置", e);
                     }
@@ -218,10 +286,13 @@ public class CodeConverter {
                 else {
                     byte[] decrypt = new byte[0];
                     try {
-                        decrypt = sm4.decrypt(String.valueOf(str));
+                        decrypt = sm4.decrypt(toCipherHex(str));
                     } catch (Exception e) {
                         log.info("解密错误:"+String.valueOf(str));
                         throw new RuntimeException("解密错误,请检查秘钥配置", e);
+                    }
+                    if (!blobToBase64) {
+                        return decrypt;
                     }
                     return new String(decrypt, StandardCharsets.UTF_8);
                 }

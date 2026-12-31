@@ -140,6 +140,22 @@ public class JybSm4Util {
         }
         return encrypted.toString();
     }
+    /**
+     * 对原始字节加密，避免 BLOB 先转 UTF-8 字符串
+     */
+    public String encryptEcb(byte[] plainBytes) throws Exception {
+        this.setKey(this.SM4_KEY);
+        String bytes = bytesToHex(plainBytes);
+        int needPadLength = block_size - (bytes.length() % block_size);
+        String padBytes = padBytes(bytes, needPadLength);
+        String[] chunks = splitString(padBytes, block_size);
+        StringBuilder encrypted = new StringBuilder();
+        for (String chunk : chunks) {
+            encrypted.append(encrypt(chunk));
+        }
+        return encrypted.toString();
+    }
+
     public String encryptEcb( String plainText) throws Exception {
         this.setKey(this.SM4_KEY);
         // 将明文字符串转换为十六进制字符串
@@ -254,6 +270,33 @@ public class JybSm4Util {
 
         // 不使用trim()，保证原有空格不被移除
         return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 解密为原始字节，供 BLOB 明文还原
+     */
+    public byte[] decryptEcbBytes(String cipherText) throws Exception {
+        this.setKey(this.SM4_KEY);
+        String[] chunks = splitString(cipherText, block_size);
+        StringBuilder decryptTextData = new StringBuilder();
+        for (String chunk : chunks) {
+            decryptTextData.append(decrypt(chunk));
+        }
+        byte[] bytes = hexToBytes(decryptTextData.toString());
+        int padLength = bytes[bytes.length - 1] & 0xFF;
+        if (padLength > 0 && padLength <= bytes.length) {
+            boolean validPadding = true;
+            for (int i = 0; i < padLength; i++) {
+                if (bytes[bytes.length - 1 - i] != (byte) padLength) {
+                    validPadding = false;
+                    break;
+                }
+            }
+            if (validPadding) {
+                bytes = java.util.Arrays.copyOf(bytes, bytes.length - padLength);
+            }
+        }
+        return bytes;
     }
 
     /**
@@ -433,7 +476,10 @@ public class JybSm4Util {
      */
     private String stringToHex(String str) {
         // 将字符串按UTF-8编码为字节数组，然后每个字节转为2位十六进制
-        byte[] bytes = str.getBytes(StandardCharsets.UTF_8);
+        return bytesToHex(str.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String bytesToHex(byte[] bytes) {
         StringBuilder hex = new StringBuilder(bytes.length * 2);
         for (byte b : bytes) {
             hex.append(String.format("%02x", b));

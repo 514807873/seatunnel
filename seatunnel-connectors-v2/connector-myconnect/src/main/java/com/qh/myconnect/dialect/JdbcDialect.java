@@ -391,9 +391,13 @@ public interface JdbcDialect extends Serializable {
     }
 
     default void setPreparedStatementValueByDbType(
-            int position, PreparedStatement preparedStatement, String dbType, String value)
+            int position, PreparedStatement preparedStatement, String dbType, Object value)
             throws SQLException {
-        preparedStatement.setString(position, value);
+        if (value instanceof byte[]) {
+            preparedStatement.setBytes(position, (byte[]) value);
+            return;
+        }
+        preparedStatement.setString(position, value == null ? null : String.valueOf(value));
     }
 
     default void setPreparedStatementValue(
@@ -1281,7 +1285,8 @@ public interface JdbcDialect extends Serializable {
                         Object field = columnMappers.get(i).getConverter().apply(seaTunnelRow.getField(valueIndex));
                         String column = columns.get(i);
                         String dbType = metaDataHash.get(column);
-                        this.setPreparedStatementValueByDbType(i + 1, psUpsert, dbType, util.Object2String(field));
+                        this.setPreparedStatementValueByDbType(
+                                i + 1, psUpsert, dbType, util.toSinkBindValue(field, jdbcSinkConfig, dbType));
                     }
                     midCount.setInsertCount(midCount.getInsertCount() + 1);
                     psUpsert.addBatch();
@@ -1340,7 +1345,8 @@ public interface JdbcDialect extends Serializable {
                         Object field = columnMappers.get(i).getConverter().apply(seaTunnelRow.getField(valueIndex));
                         String column = columns.get(i);
                         String dbType = metaDataHash.get(column);
-                        this.setPreparedStatementValueByDbType(i + 1, psUpsert, dbType, util.Object2String(field));
+                        this.setPreparedStatementValueByDbType(
+                                i + 1, psUpsert, dbType, util.toSinkBindValue(field, jdbcSinkConfig, dbType));
                     }
                     try {
                         psUpsert.addBatch();

@@ -204,7 +204,8 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                             Object field = this.columnMappers.get(i).getConverter().apply(seaTunnelRow.getField(valueIndex));
                             String column = columns.get(i);
                             String dbType = metaDataHash.get(column);
-                            jdbcDialect.setPreparedStatementValueByDbType(i + 1, psUpsert, dbType, util.Object2String(field));
+                            jdbcDialect.setPreparedStatementValueByDbType(
+                                    i + 1, psUpsert, dbType, util.toSinkBindValue(field, this.jdbcSinkConfig, dbType));
                         }
                         try {
                             psUpsert.addBatch();
@@ -425,7 +426,8 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                             Object field = this.columnMappers.get(i).getConverter().apply(seaTunnelRow.getField(valueIndex));
                             String column = columns.get(i);
                             String dbType = metaDataHash.get(column);
-                            jdbcDialect.setPreparedStatementValueByDbType(i + 1, psUpsert, dbType, util.Object2String(field));
+                            jdbcDialect.setPreparedStatementValueByDbType(
+                                    i + 1, psUpsert, dbType, util.toSinkBindValue(field, this.jdbcSinkConfig, dbType));
                         }
                         try {
                             psUpsert.addBatch();
@@ -528,6 +530,9 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                 }
             }
             columnMapper.setSinkColumnDbType(sinkColumnDbTypes.get(targetColumnName.toLowerCase()));
+            boolean blobToBase64 = Util.shouldBlobToBase64(
+                    jdbcSinkConfig.getPreConfig(), jdbcSinkConfig.getDbType(), columnMapper.getSinkColumnDbType());
+            converter.applyBlobConfig(blobToBase64, false);
             if (codeMapper != null) {
                 String safeCode = codeMapper.get(targetColumnName) == null ? codeMapper.get(sourceColumnName) : codeMapper.get(targetColumnName);
                 if (safeCode != null && StringUtils.isNoneBlank(safeCode)) {
@@ -551,6 +556,7 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                     if (decode.startsWith("DECRYPT.") && containsAtLeastTwoDotsRegex(decode)) {
                         decodeConverter = new CodeConverter(targetColumnName, decode.split("\\.")[2]);
                     }
+                    decodeConverter.applyBlobConfig(blobToBase64, false);
                     columnMapper.setDecodeConverter(decodeConverter.decryptConverter(decode));
                 }
             }
@@ -643,7 +649,7 @@ public class MySinkWriterUpdate extends AbstractSinkWriter<SeaTunnelRow, Void> {
                             for (int i = 1; i <= columnCount; i++) {
                                 Object value1 = rs1.getObject(i);
                                 Object value2 = rs2.getObject(i);
-                                if (!Objects.equals(value1, value2)) {
+                                if (!Util.fieldValueEquals(value1, value2)) {
 //                                    log.info("发现字段区别:" + md1.getColumnName(i));
 //                                    log.info("新值: " + value1);
 //                                    log.info("老值: " + value2);

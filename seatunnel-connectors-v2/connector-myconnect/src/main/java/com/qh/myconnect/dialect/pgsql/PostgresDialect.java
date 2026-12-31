@@ -181,40 +181,45 @@ public class PostgresDialect implements JdbcDialect {
     }
 
     public void setPreparedStatementValueByDbType(
-            int position, PreparedStatement preparedStatement, String dbType, String value)
+            int position, PreparedStatement preparedStatement, String dbType, Object value)
             throws SQLException {
-        if (value == null || value.isEmpty()) {
+        if (value instanceof byte[]) {
+            preparedStatement.setBytes(position, (byte[]) value);
+            return;
+        }
+        String textValue = value == null ? null : String.valueOf(value);
+        if (textValue == null || textValue.isEmpty()) {
             preparedStatement.setObject(position, null);
             return;
         }
         String type = dbType == null ? "" : dbType.toLowerCase();
         if (type.contains("int8") || "bigint".equals(type) || "bigserial".equals(type)) {
-            preparedStatement.setLong(position, Long.parseLong(value));
+            preparedStatement.setLong(position, Long.parseLong(textValue));
         }
         else if (type.contains("int") || "serial".equals(type) || "smallserial".equals(type)
                 || "smallint".equals(type)) {
-            preparedStatement.setInt(position, Integer.parseInt(value));
+            preparedStatement.setInt(position, Integer.parseInt(textValue));
         }
         else if (type.contains("float8") || type.contains("double") || "float".equals(type)) {
-            preparedStatement.setDouble(position, Double.parseDouble(value));
+            preparedStatement.setDouble(position, Double.parseDouble(textValue));
         }
         else if (type.contains("float4") || "real".equals(type) || type.contains("float")) {
-            preparedStatement.setFloat(position, Float.parseFloat(value));
+            preparedStatement.setFloat(position, Float.parseFloat(textValue));
         }
         else if (type.contains("numeric") || type.contains("decimal")) {
-            preparedStatement.setBigDecimal(position, new BigDecimal(value));
+            preparedStatement.setBigDecimal(position, new BigDecimal(textValue));
         }
         else if (type.contains("bool")) {
-            preparedStatement.setBoolean(position, Boolean.parseBoolean(value) || "1".equals(value));
+            preparedStatement.setBoolean(position, Boolean.parseBoolean(textValue) || "1".equals(textValue));
         }
         else if (type.contains("timestamp")) {
-            preparedStatement.setTimestamp(position, Timestamp.valueOf(value));
+            preparedStatement.setTimestamp(position, Timestamp.valueOf(textValue));
         }
         else if (type.contains("date")) {
-            preparedStatement.setDate(position, Date.valueOf(value));
+            preparedStatement.setDate(position, Date.valueOf(textValue));
         }
         else {
-            preparedStatement.setString(position, value);
+            preparedStatement.setString(position, textValue);
         }
     }
 

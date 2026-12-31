@@ -271,29 +271,33 @@ public class ClickHouseDialect implements JdbcDialect {
     }
 
     public void setPreparedStatementValueByDbType(
-            int position, PreparedStatement preparedStatement, String dbType, String value)
+            int position, PreparedStatement preparedStatement, String dbType, Object value)
             throws SQLException {
         if (value == null) {
             preparedStatement.setObject(position, null);
         }
+        else if (value instanceof byte[]) {
+            preparedStatement.setBytes(position, (byte[]) value);
+        }
         else {
+            String textValue = String.valueOf(value);
             if (dbType.toUpperCase().contains("INT")) {
-                preparedStatement.setInt(position, Integer.parseInt(value));
+                preparedStatement.setInt(position, Integer.parseInt(textValue));
             }
             else if (dbType.toUpperCase().contains("FLOAT")) {
-                preparedStatement.setFloat(position, Float.parseFloat(value));
+                preparedStatement.setFloat(position, Float.parseFloat(textValue));
             }
             else if (dbType.toUpperCase().contains("DECIMAL")) {
-                preparedStatement.setBigDecimal(position, new BigDecimal(value));
+                preparedStatement.setBigDecimal(position, new BigDecimal(textValue));
             }
             else if (dbType.toUpperCase().contains("DOUBLE")) {
-                preparedStatement.setDouble(position, Double.parseDouble(value));
+                preparedStatement.setDouble(position, Double.parseDouble(textValue));
             }
             else if(dbType.toUpperCase().contains("DATETIME")){
-                preparedStatement.setTimestamp(position, java.sql.Timestamp.valueOf(value));
+                preparedStatement.setTimestamp(position, java.sql.Timestamp.valueOf(textValue));
             }
             else {
-                preparedStatement.setObject(position, value);
+                preparedStatement.setObject(position, textValue);
             }
         }
     }

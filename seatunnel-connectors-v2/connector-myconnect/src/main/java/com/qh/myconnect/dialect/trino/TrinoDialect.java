@@ -170,7 +170,7 @@ public class TrinoDialect implements JdbcDialect {
                         String dbType = metaDataHash.get(column);
                         this.setPreparedStatementValueByDbType(j + (columnMappers.size() * i) + 1,
                                 psUpsert, dbType,
-                                util.Object2String(field));
+                                util.toSinkBindValue(field, jdbcSinkConfig, dbType));
                     }
                 }
                 insertCount++;

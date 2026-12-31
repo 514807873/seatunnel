@@ -154,28 +154,32 @@ public class DaMengDialect implements JdbcDialect {
 
     @Override
     public void setPreparedStatementValueByDbType(
-            int position, PreparedStatement preparedStatement, String DAMENGType, String value)
+            int position, PreparedStatement preparedStatement, String DAMENGType, Object value)
             throws SQLException {
         if (value == null) {
             preparedStatement.setObject(position, null);
         }
+        else if (value instanceof byte[]) {
+            preparedStatement.setBytes(position, (byte[]) value);
+        }
         else {
+            String textValue = String.valueOf(value);
             switch (DAMENGType.toUpperCase()) {
                 case DaMengTypeMapper.DAMENG_INTEGER:
-                    preparedStatement.setInt(position, Integer.parseInt(value));
+                    preparedStatement.setInt(position, Integer.parseInt(textValue));
                     break;
                 case DaMengTypeMapper.DAMENG_FLOAT:
-                    preparedStatement.setFloat(position, Float.parseFloat(value));
+                    preparedStatement.setFloat(position, Float.parseFloat(textValue));
                     break;
                 case DaMengTypeMapper.DAMENG_NUMBER:
-                    preparedStatement.setBigDecimal(position, new BigDecimal(value));
+                    preparedStatement.setBigDecimal(position, new BigDecimal(textValue));
                     break;
                 case DaMengTypeMapper.DAMENG_BINARY_DOUBLE:
-                    preparedStatement.setDouble(position, Double.parseDouble(value));
+                    preparedStatement.setDouble(position, Double.parseDouble(textValue));
                     break;
                 case DaMengTypeMapper.DAMENG_BINARY_FLOAT:
                 case DaMengTypeMapper.DAMENG_REAL:
-                    preparedStatement.setFloat(position, Float.parseFloat(value));
+                    preparedStatement.setFloat(position, Float.parseFloat(textValue));
                     break;
                 case DaMengTypeMapper.DAMENG_CHAR:
                 case DaMengTypeMapper.DAMENG_NCHAR:
@@ -187,12 +191,12 @@ public class DaMengDialect implements JdbcDialect {
                 case DaMengTypeMapper.DAMENG_NCLOB:
                 case DaMengTypeMapper.DAMENG_CLOB:
                 case DaMengTypeMapper.DAMENG_TEXT:
-                    preparedStatement.setString(position, value);
+                    preparedStatement.setString(position, textValue);
                     break;
                 case DaMengTypeMapper.DAMENG_DATE:
                     SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
                     try {
-                        java.util.Date date = df.parse(value);
+                        java.util.Date date = df.parse(textValue);
                         preparedStatement.setDate(position, new java.sql.Date(date.getTime()));
                     } catch (ParseException e) {
                         e.printStackTrace();
@@ -202,7 +206,7 @@ public class DaMengDialect implements JdbcDialect {
                 case DaMengTypeMapper.DAMENG_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
                     SimpleDateFormat df1 = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
                     try {
-                        java.util.Date date = df1.parse(value);
+                        java.util.Date date = df1.parse(textValue);
                         Timestamp timestamp = new Timestamp(date.getTime());
                         preparedStatement.setTimestamp(position, timestamp);
                     } catch (ParseException e) {
@@ -213,7 +217,7 @@ public class DaMengDialect implements JdbcDialect {
                 case DaMengTypeMapper.DAMENG_RAW:
                 case DaMengTypeMapper.DAMENG_LONG_RAW:
                 case DaMengTypeMapper.DAMENG_BFILE:
-                    preparedStatement.setBytes(position, value.getBytes());
+                    preparedStatement.setBytes(position, textValue.getBytes());
                     break;
                 // Doesn't support yet
                 case DaMengTypeMapper.DAMENG_UNKNOWN:

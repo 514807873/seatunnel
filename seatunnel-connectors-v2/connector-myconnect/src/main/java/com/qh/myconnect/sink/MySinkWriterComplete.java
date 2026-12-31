@@ -303,6 +303,9 @@ public class MySinkWriterComplete extends AbstractSinkWriter<SeaTunnelRow, Void>
             String typeNameSK = sinkTableRowType.getFieldType(sinkTableRowType.indexOf(targetColumnName)).getTypeClass().getName();
             columnMapper.setSinkColumnTypeName(typeNameSK);
             columnMapper.setSinkColumnDbType(sinkColumnDbTypes.get(targetColumnName.toLowerCase()));
+            boolean blobToBase64 = Util.shouldBlobToBase64(
+                    jdbcSinkConfig.getPreConfig(), jdbcSinkConfig.getDbType(), columnMapper.getSinkColumnDbType());
+            converter.applyBlobConfig(blobToBase64, false);
             if (codeMapper != null) {
                 String safeCode = codeMapper.get(targetColumnName) == null ? codeMapper.get(sourceColumnName) : codeMapper.get(targetColumnName);
                 if (safeCode != null && StringUtils.isNoneBlank(safeCode)) {
@@ -326,6 +329,7 @@ public class MySinkWriterComplete extends AbstractSinkWriter<SeaTunnelRow, Void>
                     if (decode.startsWith("DECRYPT.") && containsAtLeastTwoDotsRegex(decode)) {
                         decodeConverter = new CodeConverter(targetColumnName, decode.split("\\.")[2]);
                     }
+                    decodeConverter.applyBlobConfig(blobToBase64, false);
                     columnMapper.setDecodeConverter(decodeConverter.decryptConverter(decode));
                 }
             }
